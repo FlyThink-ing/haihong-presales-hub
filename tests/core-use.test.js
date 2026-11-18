@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
+import { webcrypto } from "node:crypto";
 import { createContact, createFollowup } from "../server/customer-activity-service.js";
 import { listCustomers, transferCustomer, updateCustomer, updateCustomerMapPoint } from "../server/customer-service.js";
 import { createCustomerDictionaryOption } from "../server/customer-dictionary-service.js";
@@ -10,10 +12,31 @@ import { getMapOverview } from "../server/map-service.js";
 import { createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
 import { createReminder, listReminderRelatedTargets, listReminders } from "../server/reminder-service.js";
 import { sha256 } from "../server/security.js";
-import { buildCustomerFilterQuery, createLatestRequestGate, normalizedMapPosition, reminderTargetAction, shouldShowSignedStatusSuggestion } from "../web/core-use-ui.js";
+import { buildCustomerFilterQuery, createClientId, createLatestRequestGate, currentFollowupDate, followupWeekRange, normalizedMapPosition, reminderTargetAction, shouldShowSignedStatusSuggestion } from "../web/core-use-ui.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 
 const VALID_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nGQAAAAASUVORK5CYII=", "base64");
+
+test("浏览器标识兼容原生 UUID 和仅提供 getRandomValues 的 HTTP 环境", () => {
+  const native = vm.createContext({
+    crypto: { marker: "native-id", randomUUID() { return this.marker; } }
+  });
+  vm.runInContext(createClientId.toString(), native);
+  assert.equal(native.createClientId(), "native-id");
+  const fallback = vm.createContext({ crypto: { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) } });
+  vm.runInContext(createClientId.toString(), fallback);
+  const identifiers = Array.from({ length: 100 }, () => fallback.createClientId());
+  assert.equal(new Set(identifiers).size, identifiers.length);
+  for (const id of identifiers) assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test("跟进周范围按中国日期从周一开始，支持跨年查询", () => {
+  const boundary = new Date("2026-11-15T16:00:00Z");
+  assert.equal(currentFollowupDate(boundary), "2026-11-16");
+  assert.deepEqual(followupWeekRange("this-week", boundary), { from: "2026-11-16", to: "2026-11-22" });
+  assert.deepEqual(followupWeekRange("last-week", boundary), { from: "2026-11-09", to: "2026-11-15" });
+  assert.deepEqual(followupWeekRange("this-week", new Date("2027-01-01T01:00:00Z")), { from: "2026-12-28", to: "2027-01-03" });
+});
 
 function writeReadyMap(storagePath, { asset = VALID_PNG, regionAnchors = [{ name: "测试省甲", xPercent: 63.5, yPercent: 42.25 }] } = {}) {
   const mapDirectory = path.join(storagePath, "maps");

@@ -463,7 +463,7 @@ export async function exportCustomerFollowupsDocx(db, config, actor, customerId)
   const followups = listFollowups(db, actor, customerId);
   const body = [];
   for (const item of followups) {
-    const occurred = item.occurredPrecision === "DAY" ? `${item.occurredAt}（日精度，原文未记录时分）` : item.occurredAt;
+    const occurred = item.historical && item.occurredPrecision === "DAY" ? `${item.occurredAt}（日精度，原文未记录时分）` : item.occurredAt;
     body.push(paragraph(`${occurred} · ${item.method}`, { heading: HeadingLevel.HEADING_1 }), paragraph(item.content),
       paragraph(`参与人：${item.participants.join("、") || (item.historical ? "原文未记录" : "未填写")}`),
       paragraph(`客户反馈：${item.customerFeedback || (item.historical ? "原文未记录" : "未填写")}`),

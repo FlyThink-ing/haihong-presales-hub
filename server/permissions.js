@@ -15,15 +15,19 @@ export function managedUserIds(db, actor) {
   return actor.role === ROLES.PRESALES ? [actor.id] : [];
 }
 
+export function customerReadScope(actor) {
+  if (actor.role === ROLES.ADMIN) return { condition: "1 = 1", params: {} };
+  if (actor.role === ROLES.PRESALES) return { condition: "customers.owner_id = @scopeUser", params: { scopeUser: actor.id } };
+  if (actor.role === ROLES.MANAGER) return {
+    condition: "EXISTS (SELECT 1 FROM users WHERE users.id = customers.owner_id AND users.manager_id = @scopeUser)",
+    params: { scopeUser: actor.id }
+  };
+  return { condition: "1 = 0", params: {} };
+}
+
 export function canReadCustomer(db, actor, customerId) {
-  const customer = db.prepare(`SELECT owner_id FROM customers WHERE id = ?`).get(customerId);
-  if (!customer) return false;
-  if (actor.role === ROLES.ADMIN) return true;
-  if (actor.role === ROLES.PRESALES) return customer.owner_id === actor.id;
-  if (actor.role === ROLES.MANAGER) {
-    return Boolean(db.prepare(`SELECT 1 FROM users WHERE id = ? AND manager_id = ?`).get(customer.owner_id, actor.id));
-  }
-  return false;
+  const { condition, params } = customerReadScope(actor);
+  return Boolean(db.prepare(`SELECT 1 FROM customers WHERE id = @customerId AND ${condition}`).get({ ...params, customerId }));
 }
 
 export function requireCustomerAccess(db, actor, customerId, { companyDirectory = false } = {}) {

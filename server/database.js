@@ -19,6 +19,7 @@ export function createDatabase(filename) {
   db.prepare(`UPDATE users SET position_code = 'RND_MANAGER' WHERE role = 'MANAGER' AND position_code IS NULL`).run();
   ensureColumn(db, "followups", "occurred_precision", "TEXT NOT NULL DEFAULT 'DATETIME' CHECK (occurred_precision IN ('DATETIME','DAY'))");
   ensureColumn(db, "followups", "is_historical", "INTEGER NOT NULL DEFAULT 0 CHECK (is_historical IN (0,1))");
+  migrateFollowupMethods(db);
   ensureColumn(db, "visit_import_entries", "previewed_by", "TEXT REFERENCES users(id)");
   migrateStoredFiles(db);
   migrateReminderResolution(db);
@@ -86,6 +87,31 @@ function ensureContractColumns(db) {
   db.prepare(`UPDATE contracts SET maintenance_fee_cents = ROUND(amount_cents * 0.1) WHERE maintenance_fee_cents IS NULL`).run();
   db.prepare(`UPDATE contracts SET updated_at = created_at WHERE updated_at IS NULL`).run();
   db.prepare(`UPDATE contract_templates SET status = 'PUBLISHED' WHERE is_published = 1 AND status <> 'PUBLISHED'`).run();
+}
+
+function migrateFollowupMethods(db) {
+  const current = db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'followups'`).get().sql;
+  if (current.includes("'ONLINE'")) return;
+  const definition = fs.readFileSync(schemaPath, "utf8").match(/CREATE TABLE IF NOT EXISTS followups \([\s\S]*?\n\);/)?.[0];
+  if (!definition) throw new Error("客户跟进迁移缺少表定义");
+  const replacement = definition.replace("CREATE TABLE IF NOT EXISTS followups", "CREATE TABLE followups_method_new");
+  const columns = `id, customer_id, project_id, contact_id, method, occurred_at, occurred_precision, is_historical,
+    participants_json, content, customer_feedback, next_action, recorded_by, created_at, updated_at`;
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        ${replacement}
+        INSERT INTO followups_method_new (${columns}) SELECT ${columns} FROM followups;
+        DROP TABLE followups;
+        ALTER TABLE followups_method_new RENAME TO followups;
+        CREATE INDEX followups_customer_idx ON followups(customer_id, occurred_at DESC);
+      `);
+      if (db.pragma("foreign_key_check").length) throw new Error("客户跟进迁移外键校验失败");
+    })();
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
 }
 
 function migrateStoredFiles(db) {

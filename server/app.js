@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { changeOwnPassword, changeUserManager, createUser, getSession, login, logout, resetUserPassword, setUserActive, updateOwnProfile } from "./auth-service.js";
 import { createCustomer, getCustomer, listCustomers, supplementCustomerRegisteredOn, transferCustomer, updateCustomer, updateCustomerMapPoint } from "./customer-service.js";
-import { createContact, createFollowup, createProject, listContacts, listFollowups, listProjects, updateContact, updateFollowup } from "./customer-activity-service.js";
+import { createContact, createFollowup, createProject, listContacts, listFollowups, listProjects, summarizeFollowups, updateContact, updateFollowup } from "./customer-activity-service.js";
 import { getCoreCustomerWorkspace, getCustomerWorkspace } from "./customer-workspace-service.js";
 import { createCustomerDictionaryOption, deleteCustomerDictionaryOption, listCustomerDictionaryCandidates, listCustomerDictionaryOptions, updateCustomerDictionaryOption } from "./customer-dictionary-service.js";
 import { archiveContractFile, confirmSignedContractCustomerStatus, createContractDraft, generateContractDocument, getContract, getContractFileDownload, listContracts, preflightContract, updateContractDraft, updateSigningNotes, voidContract } from "./contract-service.js";
@@ -223,7 +223,7 @@ export function createApp({ db, config, logger = console }) {
     app.use("/api/imports", moduleDisabled("历史数据导入"));
     app.use("/api/followups", moduleDisabled("客户跟进"));
     app.use("/api/customers/:id/workspace", moduleDisabled("完整客户档案"));
-    app.use("/api/customers/:id/followups", moduleDisabled("客户跟进"));
+    app.use("/api/customers/:id/followups/export-docx", moduleDisabled("跟进导出"));
     app.use("/api/customers/:id/map-point", moduleDisabled("客户地图"));
   }
 
@@ -327,6 +327,7 @@ export function createApp({ db, config, logger = console }) {
   app.patch("/api/customer-dictionaries/:id", (req, res) => res.json(updateCustomerDictionaryOption(db, req.user, req.params.id, req.body)));
   app.delete("/api/customer-dictionaries/:id", (req, res) => { deleteCustomerDictionaryOption(db, req.user, req.params.id); res.status(204).end(); });
   app.post("/api/customers", (req, res) => res.status(201).json(createCustomer(db, req.user, req.body, { requireCompleteManual: true })));
+  app.get("/api/customers/followup-summary", (req, res) => res.set("Cache-Control", "private, no-store").json(summarizeFollowups(db, req.user, req.query)));
   app.get("/api/customers/:id", (req, res) => res.json(getCustomer(db, req.user, req.params.id, { companyDirectory: true })));
   app.get("/api/customers/:id/core-workspace", (req, res) => res.json(getCoreCustomerWorkspace(db, req.user, req.params.id)));
   app.get("/api/customers/:id/workspace", (req, res) => res.json(getCustomerWorkspace(db, req.user, req.params.id)));
@@ -340,9 +341,9 @@ export function createApp({ db, config, logger = console }) {
   app.get("/api/customers/:id/projects", (req, res) => res.json({ items: listProjects(db, req.user, req.params.id) }));
   app.post("/api/customers/:id/projects", (req, res) => res.status(201).json(createProject(db, req.user, req.params.id, req.body)));
   app.get("/api/projects", (req, res) => res.json({ items: listProjects(db, req.user, req.query.customerId || null) }));
-  app.get("/api/customers/:id/followups", (req, res) => res.json({ items: listFollowups(db, req.user, req.params.id) }));
+  app.get("/api/customers/:id/followups", (req, res) => res.json({ items: listFollowups(db, req.user, req.params.id, { basic: config.launchProfile === "CORE" }) }));
   app.post("/api/customers/:id/followups/export-docx", async (req, res) => res.status(201).json(await exportCustomerFollowupsDocx(db, config, req.user, req.params.id)));
-  app.post("/api/customers/:id/followups", (req, res) => res.status(201).json(createFollowup(db, req.user, req.params.id, req.body)));
+  app.post("/api/customers/:id/followups", (req, res) => res.status(201).json(createFollowup(db, req.user, req.params.id, req.body, { basic: config.launchProfile === "CORE" })));
   app.patch("/api/followups/:id", (req, res) => res.json(updateFollowup(db, req.user, req.params.id, req.body)));
 
   app.get("/api/attachments", (req, res) => {

@@ -12,6 +12,7 @@ import { __test as docxTest } from "../server/docx-service.js";
 import { createQuote, decideQuote, getQuoteVersion, submitQuote } from "../server/quote-service.js";
 import { sha256 } from "../server/security.js";
 import { quoteDetailRoundingAdjustment, quoteDetailRoundingAllocations, quoteDetailTotalsMismatch, quoteDetailTotalsMismatchMessage } from "../web/quote-math.js";
+import { createClientId } from "../web/core-use-ui.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 
 const row = (name, taxedAmountCents, quantityMilli = 1000) => ({
@@ -84,7 +85,7 @@ test("截图填写方式通过报价页面收集并提交，金额含千分位�
     },
     openDialog: (title, html, options) => { dialog = { title, html, options }; },
     openCustomerDialog: async options => { customerDialog = options; },
-    quoteDetailRoundingAdjustment, quoteDetailRoundingAllocations, quoteDetailTotalsMismatch, quoteDetailTotalsMismatchMessage, closeDialog() {}, showToast() {}, refreshQuoteContext() {}, setTimeout(callback) { scheduled = callback; }, FormData, crypto: { randomUUID }
+    quoteDetailRoundingAdjustment, quoteDetailRoundingAllocations, quoteDetailTotalsMismatch, quoteDetailTotalsMismatchMessage, closeDialog() {}, showToast() {}, refreshQuoteContext() {}, setTimeout(callback) { scheduled = callback; }, FormData, createClientId
   });
   vm.runInContext(functions, context);
   await vm.runInContext("openQuoteEditor()", context);

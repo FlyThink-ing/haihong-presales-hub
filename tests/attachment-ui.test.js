@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { createClientId } from "../web/core-use-ui.js";
 
 function loadAttachmentRendering() {
   const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
@@ -10,7 +11,7 @@ function loadAttachmentRendering() {
     assert.ok(found, `${name} 页面函数必须存在`);
     return found[0];
   }).join("\n");
-  const context = vm.createContext({ Intl, crypto: { randomUUID: () => "virtual-input" } });
+  const context = vm.createContext({ Intl, createClientId });
   vm.runInContext(functions, context);
   return { source, context };
 }
@@ -58,7 +59,7 @@ test("附件页面对长文件名转义并区分可写当前版本与只读锁�
   assert.doesNotMatch(quoteUpload, /\.xlsx|\.docx|Excel/);
 
   assert.match(source, /data-attachment-file/);
-  assert.match(source, /form\.set\("requestKey", crypto\.randomUUID\(\)\)/);
+  assert.match(source, /form\.set\("requestKey", createClientId\(\)\)/);
   assert.match(source, /data-attachment-snapshot-download/);
   assert.match(source, /data-attachment-snapshot-preview/);
   assert.doesNotMatch(source, /title: "本题附件"/);

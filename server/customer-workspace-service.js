@@ -185,6 +185,7 @@ export function getCustomerWorkspace(db, actor, customerId) {
 export function getCoreCustomerWorkspace(db, actor, customerId) {
   const customer = getCustomer(db, actor, customerId, { companyDirectory: true });
   const contacts = listContacts(db, actor, customerId, { companyDirectory: true });
+  const canReadFollowups = canReadCustomer(db, actor, customerId);
   const quotes = db.prepare(`
     SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
     WHERE q.customer_id = ? ORDER BY q.created_at DESC, qv.revision DESC
@@ -200,6 +201,7 @@ export function getCoreCustomerWorkspace(db, actor, customerId) {
       )
     },
     contacts,
+    ...(canReadFollowups ? { followups: listFollowups(db, actor, customerId, { basic: true }) } : {}),
     quotes: quotes.map(quoteSummary)
   };
 }

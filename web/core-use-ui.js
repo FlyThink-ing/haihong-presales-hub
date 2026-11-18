@@ -1,3 +1,12 @@
+export function createClientId() {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function buildCustomerFilterQuery(filters = {}) {
   const params = new URLSearchParams();
   for (const key of ["search", "ownerId", "status", "source", "customerType", "industry", "region", "registeredFrom", "registeredTo"]) {
@@ -5,6 +14,26 @@ export function buildCustomerFilterQuery(filters = {}) {
     if (value) params.set(key, value);
   }
   return params.toString();
+}
+
+const followupCalendar = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit"
+});
+
+export function currentFollowupDate(now = new Date()) {
+  return followupCalendar.format(now);
+}
+
+export function followupWeekRange(period = "this-week", now = new Date()) {
+  const monday = new Date(`${currentFollowupDate(now)}T00:00:00Z`);
+  const daysSinceMonday = (monday.getUTCDay() + 6) % 7;
+  monday.setUTCDate(monday.getUTCDate() - daysSinceMonday - (period === "last-week" ? 7 : 0));
+  const from = monday.toISOString().slice(0, 10);
+  monday.setUTCDate(monday.getUTCDate() + 6);
+  return { from, to: monday.toISOString().slice(0, 10) };
 }
 
 export function createLatestRequestGate() {

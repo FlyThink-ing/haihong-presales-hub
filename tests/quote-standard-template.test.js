@@ -132,7 +132,8 @@ test("报价页面隐藏新建入口，售前仍可上传、下载模板并操�
 test("精简版和完整版客户档案均隐藏创建入口并保留历史报价操作", async () => {
   const core = source.match(/async function openCoreCustomerDetail\([\s\S]*?\n\}/)?.[0];
   const full = source.match(/async function openCustomerDetail\([\s\S]*?\n\}/)?.[0];
-  assert.ok(core && full);
+  const followups = source.match(/function renderCoreFollowups\([\s\S]*?\n\}/)?.[0];
+  assert.ok(core && full && followups);
   const quote = { id: "old-quote", quoteNumber: "BJ-OLD", versionLabel: "V1.0", status: "DRAFT", project: { name: "虚构项目" }, finalDiscountCents: 0 };
   const customer = { id: "customer", fullName: "虚构客户", status: "初期接洽", owner: { displayName: "虚构售前" }, needSummary: "虚构需求" };
   const workspace = { customer, permissions: { canMaintainActivity: true }, projects: [], contacts: [], followups: [], reminders: [], surveys: [], quotes: [quote], contracts: [], files: [], businessAttachments: {}, auditLogs: [] };
@@ -144,7 +145,7 @@ test("精简版和完整版客户档案均隐藏创建入口并保留历史报�
     customerTabButton: () => "", activateCustomerTab: () => {}, quoteStatusLabel: () => "未发送",
     canDecideQuote: () => false, attachmentBlock: () => ""
   });
-  vm.runInContext(`${core}\n${full}`, context);
+  vm.runInContext(`${followups}\n${core}\n${full}`, context);
   for (const name of ["openCoreCustomerDetail", "openCustomerDetail"]) {
     await vm.runInContext(`${name}("customer", "quotes")`, context);
     const html = dialogs.at(-1);

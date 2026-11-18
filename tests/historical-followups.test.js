@@ -161,28 +161,41 @@ test("历史跟进按来源匹配、人工确认并跨批幂等；日精度纠�
   } finally { f.db.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test("旧库迁移保留普通跟进时间、必填与修订，新增历史精度列可重复升级", async () => {
+test("旧库迁移保留普通跟进时间与修订，重复升级仍支持线上沟通", async () => {
   const f = setupBase();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "hh-history-migration-"));
   try {
     const { customer } = addCustomerAndProject(f.db, f.salesA, "历史迁移");
     const before = createFollowup(f.db, f.salesA, customer.id, { method: "PHONE", occurredAt: "2026-08-01T09:30:00+08:00", content: "虚构旧跟进", nextAction: "虚构下一步" }).followup;
+    updateFollowup(f.db, f.salesA, before.id, { content: "虚构修正后的内容", changeReason: "更正原记录" });
     const job = await uploadCustomerWorkbook(f.db, { storagePath: root }, f.salesA, { originalname: "虚构旧库文件.xlsx", mimetype: mimeType, buffer: await syntheticHistoryWorkbook() });
     const filename = path.join(root, "virtual.db");
     await f.db.backup(filename);
     const old = new Database(filename);
     old.exec(`DROP TABLE followup_import_origins; DROP TABLE followup_import_entries; ALTER TABLE followups DROP COLUMN occurred_precision; ALTER TABLE followups DROP COLUMN is_historical;`);
     const oldFilesSchema = old.prepare(`SELECT sql FROM sqlite_master WHERE name = 'stored_files'`).get().sql.replace(",'CUSTOMER'", "").replace(",'FOLLOWUPS_DOCX'", "");
+    const oldFollowupsSchema = old.prepare(`SELECT sql FROM sqlite_master WHERE name = 'followups'`).get().sql.replace(",'ONLINE'", "");
     old.pragma("foreign_keys = OFF"); old.pragma("legacy_alter_table = ON");
     old.exec(`ALTER TABLE stored_files RENAME TO old_files; ${oldFilesSchema}; INSERT INTO stored_files SELECT * FROM old_files; DROP TABLE old_files;`);
+    old.exec(`ALTER TABLE followups RENAME TO old_followups; ${oldFollowupsSchema}; INSERT INTO followups SELECT * FROM old_followups; DROP TABLE old_followups;`);
     old.close();
+    let onlineId;
     for (let i = 0; i < 2; i++) {
       const db = createDatabase(filename);
-      const after = listFollowups(db, f.salesA, customer.id)[0];
+      const after = listFollowups(db, f.salesA, customer.id).find(item => item.id === before.id);
       assert.equal(after.occurredAt, before.occurredAt);
       assert.equal(after.occurredPrecision, "DATETIME");
       assert.equal(after.historical, false);
+      assert.equal(after.method, "PHONE");
+      assert.equal(after.content, "虚构修正后的内容");
+      assert.equal(db.prepare("SELECT reason FROM followup_revisions WHERE followup_id = ?").get(before.id).reason, "更正原记录");
       assert.equal(getFileForDownload(db, { storagePath: root }, f.salesA, job.fileId).id, job.fileId);
+      if (!onlineId) {
+        const created = createFollowup(db, f.salesA, customer.id, { method: "ONLINE", occurredAt: "2026-08-02T09:00:00Z", content: "虚构线上跟进" }, { basic: true });
+        onlineId = created.followup.id;
+        updateFollowup(db, f.salesA, onlineId, { content: "修正线上记录", changeReason: "核对原记录" });
+      }
+      assert.equal(listFollowups(db, f.salesA, customer.id).find(item => item.id === onlineId).content, "修正线上记录");
       assert.deepEqual(db.pragma("foreign_key_check"), []);
       db.close();
     }

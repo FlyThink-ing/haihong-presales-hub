@@ -1,5 +1,5 @@
 import { canCreateCustomer, CUSTOMER_DETAIL_TABS } from "./ui-policy.js";
-import { buildCustomerFilterQuery, createLatestRequestGate, normalizedMapPosition, reminderTargetAction, shouldShowSignedStatusSuggestion } from "./core-use-ui.js";
+import { buildCustomerFilterQuery, createClientId, createLatestRequestGate, currentFollowupDate, followupWeekRange, normalizedMapPosition, reminderTargetAction, shouldShowSignedStatusSuggestion } from "./core-use-ui.js";
 import { createDraftAutosave } from "./draft-autosave.js";
 import { quoteDetailRoundingAdjustment, quoteDetailRoundingAllocations, quoteDetailTotalsMismatch, quoteDetailTotalsMismatchMessage } from "./quote-math.js";
 import { quoteBoundaryOptions, quoteReviewPanel } from "./quote-document-review.js";
@@ -22,6 +22,8 @@ const state = {
   surveys: [],
   surveyTemplates: [],
   customerWorkspace: null,
+  customerView: "list",
+  followupSummaryFilters: null,
   quoteFilters: { query: "", status: "" },
   customerFilters: { search: "", ownerId: "", status: "", source: "", customerType: "", industry: "", region: "", registeredFrom: "", registeredTo: "" },
   mapFilters: { ownerId: "", status: "", region: "" },
@@ -134,6 +136,7 @@ function resetBusinessState() {
   mapRenderGate.invalidate();
   Object.assign(state, {
     page: "dashboard", dashboard: null, customers: [], quotes: [], surveys: [], surveyTemplates: [], customerWorkspace: null,
+    customerView: "list", followupSummaryFilters: null,
     quoteFilters: { query: "", status: "" },
     customerFilters: { search: "", ownerId: "", status: "", source: "", customerType: "", industry: "", region: "", registeredFrom: "", registeredTo: "" },
     mapFilters: { ownerId: "", status: "", region: "" }, mapData: null, mapImageReady: false, mapPickerCustomerId: null, mapPickerAssetSha256: null,
@@ -222,7 +225,8 @@ function formatTime(value) {
 }
 
 function formatFollowupTime(item) {
-  return item.occurredPrecision === "DAY" ? `${escapeHtml(item.occurredAt)}（日精度，原文未记录时分）` : formatTime(item.occurredAt);
+  const date = escapeHtml(item.occurredOn || item.occurredAt?.slice(0, 10) || "—");
+  return item.historical && item.occurredPrecision === "DAY" ? `${date}（日精度，原文未记录时分）` : date;
 }
 
 function followupSourceDetails(source) {
@@ -302,7 +306,7 @@ function quoteInlineAttachments(data, quoteVersionId, label = "附件") {
 
 function attachmentBlock({ title = "附件", data, targetType, targetId, targetKey = "", writable = false, compact = false, uploadedSource = false }) {
   const items = attachmentItemsFor(data, targetType, targetId, targetKey);
-  const blockId = `attachment-${crypto.randomUUID()}`;
+  const blockId = `attachment-${createClientId()}`;
   const quoteAttachment = targetType === "QUOTE_VERSION";
   const accept = quoteAttachment ? (uploadedSource && !targetKey ? ".pdf" : ".docx") : ".pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg";
   const uploadLabel = quoteAttachment ? "+ 添加文件" : "+ 上传附件";
@@ -666,7 +670,16 @@ function readCustomerFilters() {
   };
 }
 
+function customerManagementTabs() {
+  if (state.user.role === "VP") return "";
+  return `<nav class="customer-tabs customer-management-tabs" aria-label="客户管理视图">
+    <button type="button" data-customer-management-tab="list" ${state.customerView === "list" ? 'class="active" aria-current="page"' : ""}>客户列表</button>
+    <button type="button" data-customer-management-tab="followups" ${state.customerView === "followups" ? 'class="active" aria-current="page"' : ""}>跟进汇总</button>
+  </nav>`;
+}
+
 async function renderCustomers(content, search = null) {
+  if (state.customerView === "followups" && state.user.role !== "VP") return renderFollowupSummary(content);
   if (typeof search === "string") state.customerFilters.search = search;
   const requestId = customerRenderGate.begin();
   const filters = { ...state.customerFilters };
@@ -686,6 +699,7 @@ async function renderCustomers(content, search = null) {
   const allStageCount = customerStatuses.reduce((total, status) => total + (counts[status] || 0), 0);
   const tableView = `<div class="card table-wrap customer-table-view"><table><thead><tr><th>客户名称</th><th>客户阶段</th><th>登记时间</th><th>需求</th><th>区域</th><th>负责人</th><th>更新时间</th></tr></thead><tbody>${state.customers.map(customer => `<tr><td><button class="text-button customer-name-link" data-customer-open="${customer.id}" title="查看客户档案"><strong>${escapeHtml(customer.fullName)}</strong></button></td><td><span class="tag">${escapeHtml(customer.status)}</span></td><td>${customer.registeredOn ? escapeHtml(customer.registeredOn) : `<span class="muted">日期未知</span>${customer.canSupplementRegisteredOn ? `<br><button class="text-button" data-customer-date="${customer.id}">补录</button>` : ""}`}</td><td>${escapeHtml(customer.needSummary)}</td><td>${escapeHtml([customer.province, customer.city].filter(Boolean).join(" · ") || "—")}</td><td>${escapeHtml(customer.owner.displayName)}</td><td>${formatTime(customer.updatedAt)}</td></tr>`).join("")}</tbody></table>${state.customers.length ? "" : `<div class="empty">当前权限和筛选条件下没有客户</div>`}</div>`;
   content.innerHTML = `${pageHead("客户管理", "按阶段和负责人查找客户，点击客户名称进入完整档案", createAction)}
+    ${customerManagementTabs()}
     <section class="card customer-filter-panel" aria-label="客户筛选">
       <div class="customer-filter-heading"><div><strong>筛选客户</strong><span>登记时间支持开始、结束日期组合查询</span></div></div>
       <div class="customer-filter-primary"><div class="field customer-name-filter"><label>客户名称</label><input id="customer-search" value="${escapeHtml(filters.search)}" placeholder="输入客户全称或简称" /></div><div class="field"><label>负责人</label><select id="customer-owner"><option value="">全部负责人</option>${selectOptions(options.owners, filters.ownerId, item => item.displayName)}</select></div><div class="customer-filter-actions"><button class="button primary" data-action="search-customers">应用筛选</button><button class="button" data-action="reset-customer-filters">重置</button></div></div>
@@ -693,6 +707,87 @@ async function renderCustomers(content, search = null) {
     </section>
     <section class="card customer-stage-panel"><div class="customer-stage-heading"><div><strong>客户阶段</strong><span>${filters.status ? `全部阶段共 ${allStageCount} 家，当前显示 ${state.customers.length} 家` : `符合其他筛选条件 ${allStageCount} 家`}；点击阶段筛选客户</span></div></div><div class="status-board" aria-label="按状态快速筛选"><button class="status-card${filters.status ? "" : " active"}" data-customer-board-status=""><span>全部阶段</span><strong>${allStageCount}</strong></button>${customerStatuses.map(status => `<button class="status-card${filters.status === status ? " active" : ""}" data-customer-board-status="${escapeHtml(status)}"><span>${escapeHtml(status)}</span><strong>${counts[status]}</strong></button>`).join("")}</div></section>
     ${tableView}`;
+}
+
+async function renderFollowupSummary(content) {
+  const filters = state.followupSummaryFilters || { ...followupWeekRange(), customer: "", method: "", keyword: "", page: 1 };
+  content.innerHTML = `${pageHead("客户管理", "按沟通日期查询客户跟进记录")}
+    ${customerManagementTabs()}
+    <form id="followup-summary-filters" class="card followup-summary-filters" aria-label="跟进筛选" novalidate>
+      <div class="followup-summary-fields">
+        <div class="followup-summary-dates">
+          <div class="field"><label for="followup-from">开始日期</label><input id="followup-from" name="from" type="date" value="${filters.from}" required /></div>
+          <div class="field"><label for="followup-to">结束日期</label><input id="followup-to" name="to" type="date" value="${filters.to}" required /></div>
+        </div>
+        <div class="field"><label for="followup-customer">客户名称</label><input id="followup-customer" name="customer" type="search" value="${escapeHtml(filters.customer)}" maxlength="200" placeholder="全称或简称" /></div>
+        <div class="field"><label for="followup-method-filter">沟通方式</label><select id="followup-method-filter" name="method"><option value="">全部方式</option>${["ONSITE", "ONLINE"].map(key => `<option value="${key}" ${key === filters.method ? "selected" : ""}>${followupMethodLabels[key]}</option>`).join("")}</select></div>
+        <div class="field"><label for="followup-keyword">沟通要点</label><input id="followup-keyword" name="keyword" type="search" value="${escapeHtml(filters.keyword)}" maxlength="200" placeholder="输入关键词" /></div>
+        <button class="button primary" type="submit">查询</button>
+      </div>
+      <p class="form-error followup-filter-error" role="alert" hidden></p>
+    </form>
+    <section id="followup-summary-results" aria-label="跟进查询结果"></section>`;
+
+  const form = content.querySelector("#followup-summary-filters");
+  const results = content.querySelector("#followup-summary-results");
+  const { from: start, to: end, customer, method, keyword } = form.elements;
+  const issue = form.querySelector(".followup-filter-error");
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const from = start.value;
+    const to = end.value;
+    const error = !from || !to || !start.validity.valid || !end.validity.valid ? "请选择有效的开始和结束日期"
+      : from > to ? "开始日期不能晚于结束日期" : "";
+    issue.textContent = error;
+    issue.hidden = !error;
+    if (error) return;
+    void loadFollowupSummary(results, { from, to, customer: customer.value.trim(), method: method.value, keyword: keyword.value.trim(), page: 1 });
+  });
+  results.addEventListener("click", event => {
+    const pager = event.target.closest("[data-followup-summary-page]");
+    if (pager && !pager.disabled) {
+      void loadFollowupSummary(results, { ...state.followupSummaryFilters, page: Number(pager.dataset.followupSummaryPage) });
+    }
+  });
+  await loadFollowupSummary(results, filters);
+}
+
+async function loadFollowupSummary(results, filters) {
+  state.followupSummaryFilters = filters;
+  const requestId = customerRenderGate.begin();
+  const current = () => results.isConnected && customerRenderGate.isCurrent(requestId);
+  const { from, to, customer, method, keyword, page } = filters;
+  const params = new URLSearchParams({ from, to, customer, method, keyword, page });
+  results.setAttribute("aria-busy", "true");
+  results.innerHTML = `<div class="empty" role="status">正在查询跟进记录…</div>`;
+  try {
+    const summary = await api(`/api/customers/followup-summary?${params}`);
+    if (!current()) return;
+    state.followupSummaryFilters = { ...filters, page: summary.page };
+    results.innerHTML = renderFollowupSummaryResults(summary, from, to);
+  } catch (error) {
+    if (current()) results.innerHTML = `<div class="notice danger" role="alert">${escapeHtml(error.message)}</div>`;
+  } finally {
+    if (current()) results.removeAttribute("aria-busy");
+  }
+}
+
+function renderFollowupSummaryResults({ items, recordCount, customerCount, page, totalPages }, from, to) {
+  const rows = items.map(item => `<tr>
+    <td data-label="沟通日期"><time datetime="${escapeHtml(item.occurredOn)}">${escapeHtml(item.occurredOn)}</time></td>
+    <td data-label="客户"><button class="text-button customer-name-link" data-customer-open="${escapeHtml(item.customer.id)}" data-customer-open-section="followups">${escapeHtml(item.customer.name)}</button></td>
+    <td data-label="沟通方式"><span class="tag">${escapeHtml(followupMethodLabels[item.method] || "其他")}</span></td>
+    <td data-label="沟通要点"><p class="customer-followup-content">${escapeHtml(item.content)}</p></td>
+    <td data-label="登记人">${escapeHtml(item.recordedBy.displayName)}</td>
+  </tr>`).join("");
+  return `<div class="card followup-result-card">
+    <div class="card-head followup-result-heading">
+      <strong role="status">${recordCount} 条跟进 · 涉及 ${customerCount} 家客户</strong>
+      <span class="muted">${escapeHtml(from)} 至 ${escapeHtml(to)}</span>
+    </div>
+    ${rows ? `<div class="table-wrap"><table class="followup-summary-table" aria-label="跟进记录"><thead><tr><th scope="col">沟通日期</th><th scope="col">客户</th><th scope="col">沟通方式</th><th scope="col">沟通要点</th><th scope="col">登记人</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty">当前筛选范围内暂无跟进记录</div>'}
+    ${totalPages > 1 ? `<nav class="actions followup-pagination" aria-label="跟进记录分页"><button class="button small" data-followup-summary-page="${page - 1}" ${page === 1 ? "disabled" : ""}>上一页</button><span>第 ${page} / ${totalPages} 页</span><button class="button small" data-followup-summary-page="${page + 1}" ${page === totalPages ? "disabled" : ""}>下一页</button></nav>` : ""}
+  </div>`;
 }
 
 async function renderMap(content) {
@@ -1747,25 +1842,25 @@ function openSurveyTemplateCreateDialog(baseTemplateId = "") {
 }
 
 function surveyTemplateQuestionEditor(question = {}, index = 0) {
-  const id = question.id || `question-${crypto.randomUUID()}`;
+  const id = question.id || `question-${createClientId()}`;
   return `<article class="survey-template-question" data-template-question data-key="${escapeHtml(id)}"><header><strong data-template-question-number>问题 ${index + 1}</strong><button class="button small danger" type="button" data-template-remove-question>删除问题</button></header><div class="field"><label class="required">问题内容</label><textarea data-template-question-prompt rows="3" placeholder="填写需要向客户了解的问题">${escapeHtml(question.prompt || "")}</textarea></div><div class="field"><label>填写提示</label><textarea data-template-question-help rows="2" placeholder="帮助售前理解填写口径">${escapeHtml(question.help || "")}</textarea></div><label class="template-inline-check"><input type="checkbox" data-template-question-required ${question.required ? "checked" : ""} /> 必填问题</label></article>`;
 }
 
 function surveyTemplateModuleEditor(module = {}, index = 0) {
-  const key = module.key || `module-${crypto.randomUUID()}`;
-  const questions = module.questions?.length ? module.questions : [{ id: `question-${crypto.randomUUID()}`, prompt: "", help: "", required: true }];
+  const key = module.key || `module-${createClientId()}`;
+  const questions = module.questions?.length ? module.questions : [{ id: `question-${createClientId()}`, prompt: "", help: "", required: true }];
   return `<details class="survey-template-block" data-template-module data-key="${escapeHtml(key)}" open><summary><span><strong data-template-module-number>模块 ${index + 1}</strong><small>问题分组</small></span><span class="tag">${questions.length} 个问题</span></summary><div class="survey-template-block-body"><div class="form-grid"><div class="field"><label class="required">模块名称</label><input data-template-module-name maxlength="120" value="${escapeHtml(module.name || "")}" /></div><div class="field"><label>模块说明</label><input data-template-module-description maxlength="1000" value="${escapeHtml(module.description || "")}" /></div></div><div class="survey-template-question-list">${questions.map((question, questionIndex) => surveyTemplateQuestionEditor(question, questionIndex)).join("")}</div><div class="actions"><button class="button small" type="button" data-template-add-question>+ 添加问题</button><button class="button small danger" type="button" data-template-remove-module>删除整个模块</button></div></div></details>`;
 }
 
 function surveyTemplateFieldEditor(field = {}, index = 0) {
-  const key = field.key || `field-${crypto.randomUUID()}`;
+  const key = field.key || `field-${createClientId()}`;
   const type = field.type || "text";
   return `<article class="survey-template-field" data-template-field data-key="${escapeHtml(key)}"><header><strong data-template-field-number>字段 ${index + 1}</strong><button class="text-button danger-text" type="button" data-template-remove-field>删除</button></header><div class="survey-template-field-grid"><label>字段名称 *<input data-template-field-label maxlength="120" value="${escapeHtml(field.label || "")}" /></label><label>填写类型<select data-template-field-type><option value="text"${type === "text" ? " selected" : ""}>多行/文本</option><option value="number"${type === "number" ? " selected" : ""}>数字</option><option value="select"${type === "select" ? " selected" : ""}>下拉选择</option></select></label><label class="template-field-options${type === "select" ? "" : " is-hidden"}">下拉选项（顿号或换行分隔）<textarea data-template-field-options rows="2">${escapeHtml((field.options || []).join("、"))}</textarea></label><label class="template-inline-check"><input type="checkbox" data-template-field-required ${field.required ? "checked" : ""} /> 必填字段</label></div></article>`;
 }
 
 function surveyTemplateTableEditor(table = {}, index = 0) {
-  const key = table.key || `table-${crypto.randomUUID()}`;
-  const fields = table.fields?.length ? table.fields : [{ key: `field-${crypto.randomUUID()}`, label: "", type: "text", required: true }];
+  const key = table.key || `table-${createClientId()}`;
+  const fields = table.fields?.length ? table.fields : [{ key: `field-${createClientId()}`, label: "", type: "text", required: true }];
   return `<details class="survey-template-block" data-template-table data-key="${escapeHtml(key)}" open><summary><span><strong data-template-table-number>专项清单 ${index + 1}</strong><small>重复填写的结构化记录</small></span><span class="tag">${fields.length} 个字段</span></summary><div class="survey-template-block-body"><div class="form-grid"><div class="field"><label class="required">清单名称</label><input data-template-table-name maxlength="120" value="${escapeHtml(table.name || "")}" /></div><label class="template-inline-check template-table-required"><input type="checkbox" data-template-table-required ${table.requiredAtLeastOne ? "checked" : ""} /> 完成调研时至少填写一条</label></div><div class="survey-template-field-list">${fields.map((field, fieldIndex) => surveyTemplateFieldEditor(field, fieldIndex)).join("")}</div><div class="actions"><button class="button small" type="button" data-template-add-field>+ 添加字段</button><button class="button small danger" type="button" data-template-remove-table>删除整张清单</button></div></div></details>`;
 }
 
@@ -2006,7 +2101,7 @@ function openRegisteredOnDialog(customerId) {
   });
 }
 
-const followupMethodLabels = { PHONE: "电话", WECHAT: "微信", ONSITE: "现场", MEETING: "会议", EMAIL: "邮件", OTHER: "其他" };
+const followupMethodLabels = { PHONE: "电话", WECHAT: "微信", ONSITE: "现场拜访", ONLINE: "线上沟通", MEETING: "会议", EMAIL: "邮件", OTHER: "其他" };
 
 function localDateTimeValue(date = new Date()) {
   const adjusted = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
@@ -2038,6 +2133,20 @@ function activateCustomerTab(key) {
   dialog.querySelectorAll("[data-customer-panel]").forEach(panel => { panel.hidden = panel.dataset.customerPanel !== selected; });
 }
 
+function renderCoreFollowups(customerId, followups, canWrite) {
+  const action = canWrite ? `<button class="button small primary" data-followup-new="${escapeHtml(customerId)}">+ 新增跟进</button>` : `<span class="tag">只读</span>`;
+  const records = followups.map(item => `
+    <article>
+      <div class="timeline-head"><strong>${formatFollowupTime(item)} · ${escapeHtml(followupMethodLabels[item.method] || "其他")}</strong><span>记录人 ${escapeHtml(item.recordedBy.displayName)}</span></div>
+      <p class="customer-followup-content">${escapeHtml(item.content)}</p>
+      ${item.nextAction ? `<p class="customer-followup-content"><strong>下一步</strong> ${escapeHtml(item.nextAction)}</p>` : ""}
+    </article>`).join("");
+  return `<section class="customer-panel" role="tabpanel" data-customer-panel="followups" hidden>
+    <div class="card-head"><h2>跟进时间线</h2>${action}</div>
+    ${records ? `<div class="timeline-list customer-followup-list">${records}</div>` : `<div class="empty">暂无跟进记录</div>`}
+  </section>`;
+}
+
 async function openCoreCustomerDetail(customerId, activeTab = "overview", { replace = false, workspace = null } = {}) {
   if (!workspace) {
     openDialog("查看客户档案", `<div class="empty" role="status">正在加载客户资料…</div>`, { extraWide: true, dialogClass: "customer-archive-dialog", replace });
@@ -2053,9 +2162,11 @@ async function openCoreCustomerDetail(customerId, activeTab = "overview", { repl
     if (!loadingDialog.isConnected) return;
   }
   state.customerWorkspace = workspace;
-  const { customer, permissions, contacts, quotes } = workspace;
-  const tabs = [["overview", "概览"], ["contacts", "联系人"], ["quotes", "报价"]];
-  const tabCounts = { overview: null, contacts: contacts.length, quotes: quotes.length };
+  const { customer, permissions, contacts, followups, quotes } = workspace;
+  const tabs = [["overview", "概览"], ["contacts", "联系人"]];
+  if (followups) tabs.push(["followups", "跟进记录"]);
+  tabs.push(["quotes", "报价"]);
+  const tabCounts = { overview: null, contacts: contacts.length, followups: followups?.length, quotes: quotes.length };
   const customerActions = `${permissions.canEditCustomer ? `<button class="button small" data-customer-edit="${customer.id}">编辑客户主档 / 阶段</button>` : ""}${permissions.canSupplementRegisteredOn ? `<button class="button small" data-customer-date="${customer.id}">补录登记时间</button>` : ""}`;
   openDialog("查看客户档案", `<div class="customer-workspace core-customer-workspace">
     <div class="customer-workspace-head"><div><span class="tag">${escapeHtml(customer.status)}</span><strong>${escapeHtml(customer.owner.displayName)}</strong><small>登记时间：${escapeHtml(customer.registeredOn || "日期未知")} · 更新于 ${formatTime(customer.updatedAt)}</small></div><div class="actions">${customerActions}</div></div>
@@ -2064,6 +2175,7 @@ async function openCoreCustomerDetail(customerId, activeTab = "overview", { repl
       <div class="customer-master-grid"><div><span>客户全称</span><strong>${escapeHtml(customer.fullName)}</strong></div><div><span>简称</span><strong>${escapeHtml(customer.shortName || "—")}</strong></div><div><span>客户来源</span><strong>${escapeHtml(customer.source || "—")}</strong></div><div><span>客户类型</span><strong>${escapeHtml(customer.customerType || "—")}</strong></div><div><span>行业</span><strong>${escapeHtml(customer.industry || "—")}</strong></div><div><span>所在区域</span><strong>${escapeHtml([customer.province, customer.city, customer.district].filter(Boolean).join(" · ") || "—")}</strong></div><div class="full"><span>详细地址</span><strong>${escapeHtml(customer.address || "—")}</strong></div><div class="full"><span>客户需求</span><p>${escapeHtml(customer.needSummary)}</p></div><div class="full"><span>客户情况总结</span><p>${escapeHtml(customer.summary || "—")}</p></div><div class="full"><span>备注</span><p>${escapeHtml(customer.notes || "—")}</p></div></div>
     </section>
     <section class="customer-panel" role="tabpanel" data-customer-panel="contacts" hidden><div class="card-head"><h2>联系人</h2>${permissions.canMaintainActivity ? `<button class="button small primary" data-contact-new="${customer.id}">+ 新增联系人</button>` : `<span class="tag">只读</span>`}</div>${contacts.length ? `<div class="table-wrap"><table><thead><tr><th>姓名</th><th>部门 / 职务</th><th>联系方式</th><th>决策角色 / 备注</th><th>操作</th></tr></thead><tbody>${contacts.map(contact => `<tr><td><strong>${escapeHtml(contact.name)}</strong></td><td>${escapeHtml([contact.department, contact.title].filter(Boolean).join(" / ") || "—")}</td><td>${escapeHtml([contact.mobile, contact.wechat, contact.email].filter(Boolean).join("；") || "—")}</td><td>${escapeHtml(contact.decisionRole || "—")}<br><small>${escapeHtml(contact.notes || "")}</small></td><td>${permissions.canMaintainActivity ? `<button class="button small" data-contact-edit="${contact.id}" data-customer-id="${customer.id}">编辑</button>` : "—"}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">暂无联系人</div>`}</section>
+    ${followups ? renderCoreFollowups(customer.id, followups, permissions.canMaintainActivity) : ""}
     <section class="customer-panel" role="tabpanel" data-customer-panel="quotes" hidden><div class="card-head"><h2>报价</h2>${permissions.canMaintainActivity ? "" : `<span class="tag">按既有审批规则操作</span>`}</div>${quotes.length ? `<div class="table-wrap"><table><thead><tr><th>报价</th><th>原含税合计</th><th>报价金额</th><th>状态</th><th>操作</th></tr></thead><tbody>${quotes.map(item => `<tr><td><strong>${escapeHtml(item.quoteNumber)} · ${escapeHtml(item.versionLabel)}</strong></td><td>${formatMoney(item.subtotalTaxedCents)}</td><td><strong>${formatMoney(item.finalDiscountCents)}</strong></td><td><span class="tag ${item.status === "APPROVED" ? "green" : item.status.includes("RETURNED") ? "red" : "orange"}">${escapeHtml(quoteStatusLabel(item))}</span></td><td><div class="actions"><button class="button small" data-quote-view="${item.id}">查看</button>${permissions.canMaintainActivity && item.status === "DRAFT" ? `<button class="button small" data-quote-edit="${item.id}">${item.sourceKind === "UPLOADED" ? "重新上传" : "编辑"}</button><button class="button small primary" data-quote-submit="${item.id}">发送审批</button>` : ""}${canDecideQuote(item) ? `<button class="button small primary" data-quote-decision="${item.id}">处理审批</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">暂无报价</div>`}</section>
   </div>`, { extraWide: true, dialogClass: "customer-archive-dialog", replace: true });
   activateCustomerTab(tabs.some(([key]) => key === activeTab) ? activeTab : "overview");
@@ -2115,6 +2227,10 @@ async function openCustomerDetail(customerId, activeTab = "overview", { replace 
 async function refreshCustomerDetail(customerId, activeTab = "overview") {
   const replace = Boolean(document.querySelector(".customer-workspace"));
   await openCustomerDetail(customerId, activeTab, { replace });
+  const summary = document.querySelector("#followup-summary-results");
+  if (activeTab === "followups" && summary && state.followupSummaryFilters) {
+    await loadFollowupSummary(summary, state.followupSummaryFilters);
+  }
 }
 
 async function refreshQuoteContext() {
@@ -2166,6 +2282,46 @@ function openProjectDialog(customerId) {
   });
 }
 
+function openCoreFollowupDialog(customerId) {
+  openDialog("新增跟进", `<div class="form-grid">
+    <div class="field"><label class="required" for="followup-date">沟通日期</label><input id="followup-date" type="date" value="${currentFollowupDate()}" required /></div>
+    <fieldset class="field customer-followup-method">
+      <legend class="required">沟通方式</legend>
+      <div class="customer-followup-options">
+        <label><input type="radio" name="followup-method" value="ONSITE" required /> 现场拜访</label>
+        <label><input type="radio" name="followup-method" value="ONLINE" required /> 线上沟通</label>
+      </div>
+    </fieldset>
+    <div class="field full"><label class="required" for="followup-content">沟通要点</label><textarea id="followup-content" rows="4" required></textarea></div>
+  </div>`, {
+    dialogClass: "customer-followup-dialog",
+    submitLabel: "保存跟进",
+    onSubmit: async () => {
+      const date = document.querySelector("#followup-date");
+      if (!date.value || !date.validity.valid) {
+        date.focus();
+        throw new Error("请选择有效的沟通日期");
+      }
+      const method = document.querySelector('input[name="followup-method"]:checked')?.value;
+      if (!method) {
+        document.querySelector('input[name="followup-method"]').focus();
+        throw new Error("请选择沟通方式");
+      }
+      const notes = document.querySelector("#followup-content");
+      const content = notes.value.trim();
+      if (!content) {
+        notes.focus();
+        throw new Error("请填写沟通要点");
+      }
+      await api(`/api/customers/${encodeURIComponent(customerId)}/followups`, { method: "POST", body: JSON.stringify({ occurredAt: date.value, method, content }) });
+      if (!date.isConnected) return;
+      closeDialog();
+      showToast("跟进记录已保存");
+      await refreshCustomerDetail(customerId, "followups");
+    }
+  });
+}
+
 async function openFollowupDialog(customerId, followupId = null) {
   const [contacts, projects, workspace] = await Promise.all([
     api(`/api/customers/${customerId}/contacts`),
@@ -2174,8 +2330,8 @@ async function openFollowupDialog(customerId, followupId = null) {
   ]);
   const followup = followupId ? workspace?.followups.find(item => item.id === followupId) : null;
   if (followupId && !followup) throw new Error("跟进记录不存在或当前账号无权访问");
-  const dayPrecision = followup?.occurredPrecision === "DAY";
-  openDialog(followup ? "纠正跟进记录" : "新增跟进与下一步提醒", `${followup ? `<div class="notice warning">历史跟进不覆盖旧值；本次修改必须填写纠正原因，服务端将保存修改前快照。</div>` : ""}<div class="form-grid"><div class="field"><label class="required">跟进方式</label><select id="followup-method">${Object.entries(followupMethodLabels).map(([value, label]) => `<option value="${value}"${followup?.method === value ? " selected" : ""}>${label}</option>`).join("")}</select></div><div class="field"><label class="required">${dayPrecision ? "跟进日期（日精度）" : "跟进时间"}</label><input id="followup-time" type="${dayPrecision ? "date" : "datetime-local"}" value="${dayPrecision ? escapeHtml(followup.occurredAt) : followup ? localDateTimeValue(new Date(followup.occurredAt)) : localDateTimeValue()}" /></div><div class="field"><label>项目</label><select id="followup-project"><option value="">未关联</option>${projects.items.map(project => `<option value="${project.id}"${followup?.project?.id === project.id ? " selected" : ""}>${escapeHtml(project.name)}</option>`).join("")}</select></div><div class="field"><label>联系人</label><select id="followup-contact"><option value="">未关联</option>${contacts.items.map(contact => `<option value="${contact.id}"${followup?.contact?.id === contact.id ? " selected" : ""}>${escapeHtml(contact.name)}</option>`).join("")}</select></div><div class="field full"><label>参与人员（顿号分隔）</label><input id="followup-participants" value="${escapeHtml(followup?.participants.join("、") || "")}" /></div><div class="field full"><label class="required">沟通内容</label><textarea id="followup-content">${escapeHtml(followup?.content || "")}</textarea></div><div class="field full"><label>客户反馈</label><textarea id="followup-feedback">${escapeHtml(followup?.customerFeedback || "")}</textarea></div><div class="field full"><label class="${followup?.historical ? "" : "required"}">下一步行动${followup?.historical ? "（原文未记录时可留空）" : ""}</label><input id="followup-next" value="${escapeHtml(followup?.nextAction || "")}" /></div>${followup ? `<div class="field full"><label class="required">纠正原因</label><textarea id="followup-change-reason"></textarea></div>` : `<div class="field full checkbox-field"><label><input id="followup-reminder-enabled" type="checkbox" /> 同时创建下一步提醒</label></div><div class="field"><label>提醒时间</label><input id="followup-reminder-time" type="datetime-local" /></div><div class="field"><label>优先级</label><select id="followup-reminder-priority"><option value="MEDIUM">中</option><option value="HIGH">高</option><option value="LOW">低</option></select></div>`}</div>`, {
+  const dayPrecision = !followup || followup.occurredPrecision === "DAY";
+  openDialog(followup ? "纠正跟进记录" : "新增跟进与下一步提醒", `${followup ? `<div class="notice warning">历史跟进不覆盖旧值；本次修改必须填写纠正原因，服务端将保存修改前快照。</div>` : ""}<div class="form-grid"><div class="field"><label class="required">跟进方式</label><select id="followup-method">${Object.entries(followupMethodLabels).map(([value, label]) => `<option value="${value}"${followup?.method === value ? " selected" : ""}>${label}</option>`).join("")}</select></div><div class="field"><label class="required">${dayPrecision ? "沟通日期" : "跟进时间"}</label><input id="followup-time" type="${dayPrecision ? "date" : "datetime-local"}" value="${dayPrecision ? escapeHtml(followup?.occurredAt || currentFollowupDate()) : localDateTimeValue(new Date(followup.occurredAt))}" /></div><div class="field"><label>项目</label><select id="followup-project"><option value="">未关联</option>${projects.items.map(project => `<option value="${project.id}"${followup?.project?.id === project.id ? " selected" : ""}>${escapeHtml(project.name)}</option>`).join("")}</select></div><div class="field"><label>联系人</label><select id="followup-contact"><option value="">未关联</option>${contacts.items.map(contact => `<option value="${contact.id}"${followup?.contact?.id === contact.id ? " selected" : ""}>${escapeHtml(contact.name)}</option>`).join("")}</select></div><div class="field full"><label>参与人员（顿号分隔）</label><input id="followup-participants" value="${escapeHtml(followup?.participants.join("、") || "")}" /></div><div class="field full"><label class="required">沟通内容</label><textarea id="followup-content">${escapeHtml(followup?.content || "")}</textarea></div><div class="field full"><label>客户反馈</label><textarea id="followup-feedback">${escapeHtml(followup?.customerFeedback || "")}</textarea></div><div class="field full"><label class="${followup && (followup.historical || !followup.nextAction) ? "" : "required"}">下一步行动${followup?.historical ? "（原文未记录时可留空）" : ""}</label><input id="followup-next" value="${escapeHtml(followup?.nextAction || "")}" /></div>${followup ? `<div class="field full"><label class="required">纠正原因</label><textarea id="followup-change-reason"></textarea></div>` : `<div class="field full checkbox-field"><label><input id="followup-reminder-enabled" type="checkbox" /> 同时创建下一步提醒</label></div><div class="field"><label>提醒时间</label><input id="followup-reminder-time" type="datetime-local" /></div><div class="field"><label>优先级</label><select id="followup-reminder-priority"><option value="MEDIUM">中</option><option value="HIGH">高</option><option value="LOW">低</option></select></div>`}</div>`, {
     wide: true,
     submitLabel: followup ? "保存纠正并留痕" : "保存跟进",
     onSubmit: async () => {
@@ -2537,7 +2693,7 @@ async function openQuoteEditor(versionId = null, preselectedCustomerId = null) {
             const form = new FormData();
             form.set("targetType", "QUOTE_VERSION");
             form.set("targetId", created.id);
-            form.set("requestKey", crypto.randomUUID());
+            form.set("requestKey", createClientId());
             form.set("file", file, file.name);
             await api("/api/attachments/upload", { method: "POST", body: form });
           }
@@ -2833,7 +2989,7 @@ async function openUploadedQuoteEditor(versionId = null) {
   }
   const selectedCustomer = quote?.customer.id || "";
   let source = quote?.attachments?.items?.find(item => !item.targetKey);
-  let pdfRequestKey = crypto.randomUUID();
+  let pdfRequestKey = createClientId();
   let bindingGeneration = 0;
   const showBindingResult = binding => {
     const slot = document.querySelector("#uploaded-binding-result");
@@ -2905,7 +3061,7 @@ async function openUploadedQuoteEditor(versionId = null) {
   document.querySelector("#uploaded-quote-customer")?.addEventListener?.("change", () => { bindingGeneration++; const slot = document.querySelector("#uploaded-binding-result"); if (slot) slot.innerHTML = ""; void inspectSelectedFile(); });
   document.querySelector("#uploaded-quote-amount")?.addEventListener?.("input", () => { bindingGeneration++; const slot = document.querySelector("#uploaded-binding-result"); if (slot) slot.innerHTML = ""; });
   document.querySelector("#uploaded-quote-amount")?.addEventListener?.("change", () => { void inspectSelectedFile(); });
-  document.querySelector("#uploaded-quote-file")?.addEventListener?.("change", () => { bindingGeneration++; pdfRequestKey = crypto.randomUUID(); const slot = document.querySelector("#uploaded-binding-result"); if (slot) slot.innerHTML = ""; void inspectSelectedFile(); });
+  document.querySelector("#uploaded-quote-file")?.addEventListener?.("change", () => { bindingGeneration++; pdfRequestKey = createClientId(); const slot = document.querySelector("#uploaded-binding-result"); if (slot) slot.innerHTML = ""; void inspectSelectedFile(); });
 }
 
 async function openQuoteView(versionId) {
@@ -3111,6 +3267,14 @@ document.addEventListener("click", async event => {
   if (quoteCommentHint && !quoteCommentHint.tooltip.contains(event.target)) hideQuoteCommentHint();
   const page = event.target.closest("[data-page]");
   if (page) { await go(page.dataset.page); return; }
+  const customerView = event.target.closest("[data-customer-management-tab]");
+  if (customerView) {
+    if (state.customerView !== customerView.dataset.customerManagementTab) {
+      state.customerView = customerView.dataset.customerManagementTab;
+      await go("customers");
+    }
+    return;
+  }
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (action === "close-dialog") { await requestCloseDialog(); return; }
   if (action === "new-customer") await openCustomerDialog();
@@ -3235,6 +3399,7 @@ document.addEventListener("click", async event => {
   const mapCustomerRegion = event.target.closest("[data-map-customer-region]");
   if (mapCustomerRegion) {
     closeDialog();
+    state.customerView = "list";
     state.customerFilters = { ...state.customerFilters, region: mapCustomerRegion.dataset.mapCustomerRegion, status: "" };
     await go("customers");
   }
@@ -3253,7 +3418,7 @@ document.addEventListener("click", async event => {
   const customerOpen = event.target.closest("[data-customer-open]");
   if (customerOpen && !customerOpen.disabled) {
     customerOpen.disabled = true;
-    try { await openCustomerDetail(customerOpen.dataset.customerOpen); } finally { if (customerOpen.isConnected) customerOpen.disabled = false; }
+    try { await openCustomerDetail(customerOpen.dataset.customerOpen, customerOpen.dataset.customerOpenSection || "overview"); } finally { if (customerOpen.isConnected) customerOpen.disabled = false; }
   }
   const customerRetry = event.target.closest("[data-customer-retry]");
   if (customerRetry) await openCustomerDetail(customerRetry.dataset.customerRetry, "overview", { replace: true });
@@ -3276,7 +3441,10 @@ document.addEventListener("click", async event => {
   const projectNew = event.target.closest("[data-project-new]");
   if (projectNew) openProjectDialog(projectNew.dataset.projectNew);
   const followupNew = event.target.closest("[data-followup-new]");
-  if (followupNew) await openFollowupDialog(followupNew.dataset.followupNew);
+  if (followupNew) {
+    if (isCoreLaunch()) openCoreFollowupDialog(followupNew.dataset.followupNew);
+    else await openFollowupDialog(followupNew.dataset.followupNew);
+  }
   const followupEdit = event.target.closest("[data-followup-edit]");
   if (followupEdit) await openFollowupDialog(followupEdit.dataset.customerId, followupEdit.dataset.followupEdit);
   const customerReminderNew = event.target.closest("[data-customer-reminder-new]");
@@ -3489,7 +3657,7 @@ document.addEventListener("change", async event => {
     if (input.dataset.targetKey) form.set("targetKey", input.dataset.targetKey);
     if (input.dataset.attachmentId) form.set("attachmentId", input.dataset.attachmentId);
     if (input.dataset.currentVersion) form.set("expectedCurrentVersionId", input.dataset.currentVersion);
-    form.set("requestKey", crypto.randomUUID());
+    form.set("requestKey", createClientId());
     form.set("file", file, file.name);
     await api("/api/attachments/upload", { method: "POST", body: form });
     showToast(input.dataset.attachmentId ? "附件新版本已上传，历史版本保留" : "附件已上传并记录摘要");

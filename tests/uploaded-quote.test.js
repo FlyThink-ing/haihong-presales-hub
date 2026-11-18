@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, webcrypto } from "node:crypto";
 import test from "node:test";
 import vm from "node:vm";
 import { Document, Packer, Paragraph } from "docx";
@@ -12,6 +12,7 @@ import { sha256 } from "../server/security.js";
 import { approvedQuoteSnapshot } from "../server/contract-service.js";
 import { uploadAttachment } from "../server/attachment-service.js";
 import { quotePdfFixture, quoteBindingPdfFixture } from "./pdf-fixtures.js";
+import { createClientId } from "../web/core-use-ui.js";
 
 test("上传原报价与人工总额共同送三级审批，退回修改保留原件及历史", async t => {
   const f = setupBase();
@@ -186,7 +187,7 @@ test("报价仅接受真实 PDF，新建和替换 Word 源文件均被拒绝", a
   assert.equal(items.length, 1);
 });
 
-test("上传报价页面在文件上传失败后允许重试，不重复创建报价", async () => {
+test("缺少 randomUUID 时上传表单仍能打开，上传失败重试复用请求标识", async () => {
   const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
   const match = source.match(/async function openUploadedQuoteEditor\([\s\S]*?\n\}/);
   assert.ok(match);
@@ -215,10 +216,10 @@ test("上传报价页面在文件上传失败后允许重试，不重复创建�
     document: { querySelector: selector => fields[selector] },
     openDialog: (title, html, options) => { dialog = { title, html, options }; },
     parseScaledDecimal: value => Math.round(Number(value.replaceAll(",", "")) * 100),
-    escapeHtml: value => String(value), quoteBindingPanel: () => "", crypto: { randomUUID }, FormData,
+    escapeHtml: value => String(value), quoteBindingPanel: () => "", crypto: { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) }, FormData,
     closeDialog() {}, showToast() {}, refreshQuoteContext: async () => {}
   });
-  vm.runInContext(match[0], context);
+  vm.runInContext(`${createClientId.toString()}\n${match[0]}`, context);
   await vm.runInContext("openUploadedQuoteEditor()", context);
   assert.match(dialog.html, /报价单含税总额/);
   assert.match(dialog.html, /accept="\.pdf,application\/pdf"/);
@@ -233,6 +234,9 @@ test("上传报价页面在文件上传失败后允许重试，不重复创建�
   await dialog.options.onSubmit();
   assert.equal(calls.filter(call => call.route === "/api/uploaded-quotes").length, 1);
   assert.equal(calls.filter(call => call.route === "/api/attachments/upload").length, 2);
+  const requestKeys = calls.filter(call => call.route === "/api/attachments/upload").map(call => call.options.body.get("requestKey"));
+  assert.match(requestKeys[0], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(requestKeys[0], requestKeys[1]);
   const creates = calls.find(call => call.route === "/api/uploaded-quotes");
   assert.equal(JSON.parse(creates.options.body).amountCents, 12345678);
 });
@@ -260,7 +264,7 @@ test("总额无法识别时允许上传并明确提示金额未核对", async ()
     },
     document: { querySelector: selector => fields[selector] }, openDialog: (_title, _html, options) => { dialog = options; },
     quoteBindingPanel: () => "人工核对", parseScaledDecimal: value => Math.round(Number(value) * 100), escapeHtml: String,
-    crypto: { randomUUID }, FormData, closeDialog() {}, showToast(value) { toast = value; }, refreshQuoteContext: async () => {}
+    createClientId, FormData, closeDialog() {}, showToast(value) { toast = value; }, refreshQuoteContext: async () => {}
   });
   vm.runInContext(match[0], context);
   await vm.runInContext("openUploadedQuoteEditor()", context);

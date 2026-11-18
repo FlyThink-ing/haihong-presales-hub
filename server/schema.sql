@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS followups (
   customer_id TEXT NOT NULL REFERENCES customers(id),
   project_id TEXT REFERENCES projects(id),
   contact_id TEXT REFERENCES contacts(id),
-  method TEXT NOT NULL CHECK (method IN ('PHONE','WECHAT','ONSITE','MEETING','EMAIL','OTHER')),
+  method TEXT NOT NULL CHECK (method IN ('PHONE','WECHAT','ONSITE','ONLINE','MEETING','EMAIL','OTHER')),
   occurred_at TEXT NOT NULL,
   occurred_precision TEXT NOT NULL DEFAULT 'DATETIME' CHECK (occurred_precision IN ('DATETIME','DAY')),
   is_historical INTEGER NOT NULL DEFAULT 0 CHECK (is_historical IN (0,1)),

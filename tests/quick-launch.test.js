@@ -3,7 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { loadConfig } from "../server/config.js";
-import { createContact } from "../server/customer-activity-service.js";
+import { createContact, createFollowup } from "../server/customer-activity-service.js";
 import { createQuote, submitQuote } from "../server/quote-service.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 
@@ -31,9 +31,9 @@ test("CORE 首发模式仅开放客户、报价和管理员必要能力", async 
 
     const workspace = await api.request(f.salesA, `/api/customers/${customer.id}/core-workspace`);
     assert.equal(workspace.status, 200);
-    assert.deepEqual(Object.keys(workspace.body).sort(), ["contacts", "customer", "permissions", "quotes"]);
+    assert.deepEqual(Object.keys(workspace.body).sort(), ["contacts", "customer", "followups", "permissions", "quotes"]);
     assert.equal(workspace.body.quotes[0].id, quote.id);
-    assert.equal("followups" in workspace.body, false);
+    assert.deepEqual(workspace.body.followups, []);
     assert.equal("contracts" in workspace.body, false);
     assert.equal("surveys" in workspace.body, false);
 
@@ -51,6 +51,7 @@ test("CORE 首发模式仅开放客户、报价和管理员必要能力", async 
       const entry = await api.request(actor, `/api/customers/${outside.customer.id}/core-workspace`);
       assert.equal(entry.status, 200);
       assert.deepEqual(entry.body.permissions, { canEditCustomer: false, canMaintainActivity: false, canSupplementRegisteredOn: false });
+      assert.equal("followups" in entry.body, false);
       assert.equal(entry.body.contacts[0].name, "虚构跨团队联系人");
       assert.equal(entry.body.quotes[0].currentApprovalStage, "MANAGER");
       const quotes = await api.request(actor, "/api/quotes");
@@ -79,13 +80,143 @@ test("CORE 首发模式仅开放客户、报价和管理员必要能力", async 
       "/api/imports/customer",
       "/api/admin/survey-templates",
       `/api/customers/${customer.id}/workspace`,
-      `/api/customers/${customer.id}/followups`
+      `/api/customers/${customer.id}/followups/export-docx`
     ];
     for (const route of blocked) {
       const response = await api.request(f.salesA, route);
       assert.equal(response.status, 404, route);
       assert.equal(response.body.error.code, "MODULE_DISABLED", route);
     }
+  } finally {
+    await api.close();
+    f.db.close();
+  }
+});
+
+test("CORE 跟进使用三项登记，按实际日期追加并继承客户跟进权限", async () => {
+  const f = setupBase();
+  const { customer, project } = addCustomerAndProject(f.db, f.salesA, "跟进");
+  const other = addCustomerAndProject(f.db, f.salesB, "另一客户").customer;
+  const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA, f.salesB, f.manager, f.generalManager, f.vp], { launchProfile: "CORE" });
+  try {
+    const workspace = `/api/customers/${customer.id}/core-workspace`;
+    const route = `/api/customers/${customer.id}/followups`;
+    const onlineInput = { method: "ONLINE", occurredAt: "2026-11-17", content: "确认接口清单\n约定下周沟通" };
+    for (const [change, code] of [
+      [{ method: "MEETING" }, "FOLLOWUP_METHOD_INVALID"],
+      [{ occurredAt: "" }, "FOLLOWUP_TIME_INVALID"],
+      [{ occurredAt: "2026-11-31" }, "FOLLOWUP_TIME_INVALID"],
+      [{ occurredAt: "2026-11-31T10:45:00+08:00" }, "FOLLOWUP_TIME_INVALID"],
+      [{ content: "  " }, "FOLLOWUP_CONTENT_REQUIRED"],
+      [{ content: { text: "虚构内容" } }, "FOLLOWUP_CONTENT_REQUIRED"]
+    ]) {
+      const invalid = await api.request(f.salesA, route, "POST", { ...onlineInput, ...change });
+      assert.equal(invalid.status, 400);
+      assert.equal(invalid.body.error.code, code);
+    }
+    assert.deepEqual((await api.request(f.salesA, route)).body.items, []);
+
+    const online = await api.request(f.salesA, route, "POST", onlineInput);
+    const onsite = await api.request(f.salesA, route, "POST", {
+      method: "ONSITE", occurredAt: "2026-11-15T17:00:00Z", content: "拜访并记录现场需求",
+      recordedBy: { id: f.salesB.id }, projectId: project.id, nextAction: "不要从首发表单附加工作",
+      nextReminder: { remindAt: "2026-11-30T09:00:00Z" }
+    });
+    assert.equal(online.status, 201);
+    assert.equal(onsite.status, 201);
+    assert.equal(onsite.body.reminder, null);
+    assert.equal(f.db.prepare("SELECT project_id FROM followups WHERE id = ?").get(onsite.body.followup.id).project_id, null);
+    assert.equal(f.db.prepare("SELECT count(*) AS count FROM reminders").get().count, 0);
+    assert.equal(online.body.followup.occurredAt, "2026-11-17");
+    assert.equal(online.body.followup.occurredOn, "2026-11-17");
+    assert.equal(online.body.followup.occurredPrecision, "DAY");
+    assert.equal(f.db.prepare("SELECT is_historical FROM followups WHERE id = ?").get(online.body.followup.id).is_historical, 0);
+    assert.equal(onsite.body.followup.occurredOn, "2026-11-16");
+    assert.equal(onsite.body.followup.occurredAt, "2026-11-15T17:00:00.000Z");
+    assert.equal(online.body.followup.content, onlineInput.content);
+    assert.equal(onsite.body.followup.nextAction, "");
+    assert.equal(onsite.body.followup.recordedBy.id, f.salesA.id);
+
+    const records = [online.body.followup, onsite.body.followup];
+    assert.deepEqual((await api.request(f.salesA, workspace)).body.followups, records);
+    assert.deepEqual((await api.request(f.manager, route)).body.items, records);
+    assert.deepEqual((await api.request(f.admin, route)).body.items, records);
+    assert.deepEqual((await api.request(f.salesB, `/api/customers/${other.id}/core-workspace`)).body.followups, []);
+    assert.equal((await api.request(f.manager, route, "POST", onlineInput)).status, 403);
+    for (const actor of [f.salesB, f.generalManager, f.vp]) {
+      assert.equal((await api.request(actor, route)).status, 404);
+      assert.equal((await api.request(actor, route, "POST", onlineInput)).status, 404);
+    }
+    assert.equal((await api.request(f.salesA, `/api/followups/${onsite.body.followup.id}`, "PATCH", {})).body.error.code, "MODULE_DISABLED");
+    assert.equal((await api.request(f.salesA, `${route}/export-docx`, "POST", {})).body.error.code, "MODULE_DISABLED");
+
+    const transfer = await api.request(f.admin, `/api/customers/${customer.id}/transfer`, "POST", { newOwnerId: f.salesB.id, reason: "测试交接" });
+    assert.equal(transfer.status, 200);
+    assert.equal((await api.request(f.salesA, route)).status, 404);
+    assert.equal((await api.request(f.salesA, route, "POST", onlineInput)).status, 404);
+    assert.deepEqual((await api.request(f.salesB, workspace)).body.followups, records);
+  } finally {
+    await api.close();
+    f.db.close();
+  }
+});
+
+test("跟进汇总按中国日期筛选，合计、分页与客户转让均按当前权限", async () => {
+  const f = setupBase();
+  const own = addCustomerAndProject(f.db, f.salesA, "汇总甲").customer;
+  const team = addCustomerAndProject(f.db, f.salesB, "汇总乙").customer;
+  const outside = addCustomerAndProject(f.db, f.salesOther, "汇总丙").customer;
+  f.db.prepare("UPDATE customers SET short_name = ? WHERE id = ?").run("北岸别称", own.id);
+  const record = (actor, customerId, occurredAt, method, content) =>
+    createFollowup(f.db, actor, customerId, { occurredAt, method, content }, { basic: true }).followup;
+  const firstDay = record(f.salesA, own.id, "2026-11-15T16:00:00Z", "ONLINE", "接口方案进度 50%");
+  const laterRegistration = record(f.salesA, own.id, "2026-11-16", "ONSITE", "现场复核接口");
+  const lastDay = record(f.salesB, team.id, "2026-11-22T15:59:59Z", "ONLINE", "复核验收安排");
+  const outsideTeam = record(f.salesOther, outside.id, "2026-11-17", "ONSITE", "外团队拜访");
+  record(f.salesA, own.id, "2026-11-15T15:59:59Z", "ONLINE", "起始日期前");
+  record(f.salesA, own.id, "2026-11-22T16:00:00Z", "ONLINE", "结束日期后");
+  const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA, f.salesB, f.salesOther, f.manager, f.generalManager, f.vp], { launchProfile: "CORE" });
+  const endpoint = "/api/customers/followup-summary";
+  const summary = (actor, filters = {}) => api.request(actor, `${endpoint}?${new URLSearchParams({ from: "2026-11-16", to: "2026-11-22", ...filters })}`);
+  const recordIds = value => value.items.map(item => item.id);
+  try {
+    const admin = await summary(f.admin);
+    assert.equal(admin.status, 200);
+    assert.equal(admin.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(recordIds(admin.body), [lastDay.id, outsideTeam.id, laterRegistration.id, firstDay.id]);
+    assert.equal(admin.body.recordCount, 4);
+    assert.equal(admin.body.customerCount, 3);
+    assert.equal(admin.body.items[0].occurredOn, "2026-11-22");
+    assert.equal(admin.body.items[3].occurredOn, "2026-11-16");
+    assert.equal("occurredAt" in admin.body.items[0], false);
+    assert.equal(admin.body.items[0].recordedBy.displayName, f.salesB.displayName);
+
+    assert.deepEqual(recordIds((await summary(f.salesA)).body), [laterRegistration.id, firstDay.id]);
+    assert.deepEqual(recordIds((await summary(f.manager)).body), [lastDay.id, laterRegistration.id, firstDay.id]);
+    assert.deepEqual(recordIds((await summary(f.generalManager)).body), []);
+    assert.equal((await summary(f.vp)).status, 403);
+    const archive = (await api.request(f.salesA, `/api/customers/${own.id}/core-workspace`)).body;
+    assert.deepEqual(archive.followups.filter(item => item.occurredOn === "2026-11-16").map(item => item.id), [laterRegistration.id, firstDay.id]);
+    assert.deepEqual(recordIds((await summary(f.admin, { customer: "北岸", method: "ONLINE", keyword: "50%" })).body), [firstDay.id]);
+    assert.deepEqual(recordIds((await summary(f.admin, { customer: "虚构客户汇总乙有限公司", to: "2026-11-21" })).body), []);
+    assert.equal((await summary(f.admin, { from: "2026-11-31" })).body.error.code, "FOLLOWUP_FILTER_DATE_INVALID");
+    assert.equal((await summary(f.admin, { from: "2026-11-23" })).body.error.code, "FOLLOWUP_FILTER_RANGE_INVALID");
+    assert.equal((await summary(f.admin, { page: "0" })).body.error.code, "FOLLOWUP_PAGE_INVALID");
+
+    for (let index = 1; index <= 30; index++) record(f.salesA, own.id, "2026-11-20", "ONLINE", `记录 ${index}`);
+    const pageOne = (await summary(f.salesA)).body;
+    const pageTwo = (await summary(f.salesA, { page: 2 })).body;
+    assert.equal(pageOne.totalPages, 2);
+    assert.equal(pageOne.items.length, 30);
+    assert.equal(pageTwo.recordCount, 32);
+    assert.equal(pageTwo.customerCount, 1);
+    assert.deepEqual(recordIds(pageTwo), [laterRegistration.id, firstDay.id]);
+
+    const transfer = await api.request(f.admin, `/api/customers/${own.id}/transfer`, "POST", { newOwnerId: f.salesOther.id, reason: "测试跨团队转让" });
+    assert.equal(transfer.status, 200);
+    assert.equal((await summary(f.salesA)).body.recordCount, 0);
+    assert.deepEqual(recordIds((await summary(f.manager)).body), [lastDay.id]);
+    assert.equal((await summary(f.salesOther)).body.recordCount, 33);
   } finally {
     await api.close();
     f.db.close();
