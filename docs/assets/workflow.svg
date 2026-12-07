@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1064" height="300" viewBox="0 0 1064 300" role="img" aria-labelledby="title description">
+  <title id="title">客户、项目与业务单据流程</title>
+  <desc id="description">客户档案关联项目机会。报价选择同项目调研评审或报价单中的详细需求作为依据；报价审批后，合同引用同项目的生效报价并进行三级审批。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6b829d"/>
+    </marker>
+  </defs>
+  <rect width="1064" height="300" rx="16" fill="#f7f9fc"/>
+  <g fill="none" stroke="#6b829d" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)">
+    <path d="M152 150 H194"/>
+    <path d="M334 150 H360 V59 H394"/>
+    <path d="M334 150 H360 V241 H394"/>
+    <path d="M618 59 H652 V150 H686"/>
+    <path d="M618 241 H652 V150 H686"/>
+    <path d="M834 150 H882"/>
+  </g>
+  <g fill="#fff" stroke="#d3deeb" stroke-width="1.5">
+    <rect x="16" y="116" width="136" height="68" rx="10"/>
+    <rect x="194" y="116" width="140" height="68" rx="10"/>
+    <rect x="394" y="22" width="224" height="74" rx="10"/>
+    <rect x="394" y="204" width="224" height="74" rx="10"/>
+  </g>
+  <g fill="#eaf2fc" stroke="#a9c4e7" stroke-width="1.5">
+    <rect x="686" y="116" width="148" height="68" rx="10"/>
+    <rect x="882" y="116" width="166" height="68" rx="10"/>
+  </g>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" text-anchor="middle">
+    <g fill="#1e3552" font-size="19" font-weight="600">
+      <text x="84" y="157">客户档案</text>
+      <text x="264" y="157">项目机会</text>
+      <text x="506" y="53">调研与技术评审</text>
+      <text x="506" y="235">报价单说明详细需求</text>
+      <text x="760" y="144">报价审批</text>
+      <text x="965" y="144">合同审批</text>
+    </g>
+    <g fill="#60748e" font-size="14">
+      <text x="506" y="77">引用同项目评审</text>
+      <text x="506" y="259">以报价 PDF 为需求依据</text>
+      <text x="506" y="155">需求依据二选一</text>
+      <text x="760" y="169">三级审批</text>
+      <text x="965" y="169">引用同项目生效报价</text>
+    </g>
+  </g>
+</svg>
