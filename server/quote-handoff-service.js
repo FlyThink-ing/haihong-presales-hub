@@ -21,14 +21,14 @@ export function findCurrentQuoteManager(db, customerId) {
 
 export function requireCurrentQuoteManager(db, customerId) {
   const manager = findCurrentQuoteManager(db, customerId);
-  assert(manager, 409, "QUOTE_MANAGER_REQUIRED", "待审报价必须配置唯一且已启用的研发经理");
+  assert(manager, 409, "QUOTE_MANAGER_REQUIRED", "待审报价必须配置唯一且已启用的研发部经理");
   return manager;
 }
 
 // 由负责人调整事务调用；只增交接事实，不修改 quote_versions 或审批快照。
 export function recordPendingQuoteHandoffs(db, actor, customerIds, previousManagerId, { reason, changeType }) {
   for (const customerId of customerIds) {
-    const versions = db.prepare(`SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id WHERE q.customer_id = ? AND qv.status = 'PENDING_MANAGER'`).all(customerId);
+    const versions = db.prepare(`SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id JOIN customers c ON c.id = q.customer_id WHERE q.customer_id = ? AND q.deleted_at IS NULL AND c.deleted_at IS NULL AND qv.status = 'PENDING_MANAGER'`).all(customerId);
     if (!versions.length) continue;
     const manager = requireCurrentQuoteManager(db, customerId);
     if (previousManagerId === manager.id) continue;

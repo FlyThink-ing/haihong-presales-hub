@@ -4,17 +4,18 @@ import test from "node:test";
 import vm from "node:vm";
 import { loadConfig } from "../server/config.js";
 import { createContact, createFollowup } from "../server/customer-activity-service.js";
-import { createQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 
-test("CORE 首发模式仅开放客户、报价和管理员必要能力", async () => {
+test("CORE 模式开放客户、报价、合同审批和管理员必要能力", async () => {
   const f = setupBase();
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "首发");
   const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "CORE"));
   const outside = addCustomerAndProject(f.db, f.salesOther, "其他部门");
   createContact(f.db, f.salesOther, outside.customer.id, { name: "虚构跨团队联系人" });
   const outsideQuote = createQuote(f.db, f.salesOther, sampleQuoteInput(outside.customer.id, outside.project.id, "OUTSIDE"));
-  submitQuote(f.db, f.salesOther, outsideQuote.id);
+  submitDemoQuote(f.db, f.salesOther, outsideQuote.id);
   const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA, f.manager, f.generalManager, f.vp], {
     launchProfile: "CORE",
     dataMode: "TEST"
@@ -22,7 +23,7 @@ test("CORE 首发模式仅开放客户、报价和管理员必要能力", async 
   try {
     const runtime = await api.request(f.salesA, "/api/runtime");
     assert.equal(runtime.status, 200);
-    assert.deepEqual(runtime.body, { launchProfile: "CORE", dataMode: "TEST", enabledModules: ["customers", "quotes", "admin"] });
+    assert.deepEqual(runtime.body, { launchProfile: "CORE", dataMode: "TEST", enabledModules: ["customers", "quotes", "survey-records", "contracts", "templates", "admin"] });
 
     assert.equal((await api.request(f.salesA, "/api/customers")).status, 200);
     assert.equal((await api.request(f.salesA, "/api/quotes")).status, 200);
@@ -31,7 +32,10 @@ test("CORE 首发模式仅开放客户、报价和管理员必要能力", async 
 
     const workspace = await api.request(f.salesA, `/api/customers/${customer.id}/core-workspace`);
     assert.equal(workspace.status, 200);
-    assert.deepEqual(Object.keys(workspace.body).sort(), ["contacts", "customer", "followups", "permissions", "quotes"]);
+    assert.deepEqual(Object.keys(workspace.body).sort(), ["contacts", "customer", "followups", "permissions", "projects", "quotes", "surveyRecords", "uploadedContracts"]);
+    assert.equal(workspace.body.projects[0].id, project.id);
+    assert.equal(workspace.body.projects[0].stage, null, "历史项目阶段保留为待确认");
+    assert.deepEqual(workspace.body.uploadedContracts, []);
     assert.equal(workspace.body.quotes[0].id, quote.id);
     assert.deepEqual(workspace.body.followups, []);
     assert.equal("contracts" in workspace.body, false);
@@ -93,7 +97,7 @@ test("CORE 首发模式仅开放客户、报价和管理员必要能力", async 
   }
 });
 
-test("CORE 跟进使用三项登记，按实际日期追加并继承客户跟进权限", async () => {
+test("CORE 跟进无需选择对象，按实际日期追加并继承客户跟进权限", async () => {
   const f = setupBase();
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "跟进");
   const other = addCustomerAndProject(f.db, f.salesB, "另一客户").customer;
@@ -119,13 +123,13 @@ test("CORE 跟进使用三项登记，按实际日期追加并继承客户跟进
     const online = await api.request(f.salesA, route, "POST", onlineInput);
     const onsite = await api.request(f.salesA, route, "POST", {
       method: "ONSITE", occurredAt: "2026-11-15T17:00:00Z", content: "拜访并记录现场需求",
-      recordedBy: { id: f.salesB.id }, projectId: project.id, nextAction: "不要从首发表单附加工作",
+      recordedBy: { id: f.salesB.id }, followupScope: "PROJECT", projectId: project.id, nextAction: "不要从首发表单附加工作",
       nextReminder: { remindAt: "2026-11-30T09:00:00Z" }
     });
     assert.equal(online.status, 201);
     assert.equal(onsite.status, 201);
     assert.equal(onsite.body.reminder, null);
-    assert.equal(f.db.prepare("SELECT project_id FROM followups WHERE id = ?").get(onsite.body.followup.id).project_id, null);
+    assert.equal(f.db.prepare("SELECT project_id FROM followups WHERE id = ?").get(onsite.body.followup.id).project_id, project.id);
     assert.equal(f.db.prepare("SELECT count(*) AS count FROM reminders").get().count, 0);
     assert.equal(online.body.followup.occurredAt, "2026-11-17");
     assert.equal(online.body.followup.occurredOn, "2026-11-17");
@@ -134,6 +138,8 @@ test("CORE 跟进使用三项登记，按实际日期追加并继承客户跟进
     assert.equal(onsite.body.followup.occurredOn, "2026-11-16");
     assert.equal(onsite.body.followup.occurredAt, "2026-11-15T17:00:00.000Z");
     assert.equal(online.body.followup.content, onlineInput.content);
+    assert.equal(online.body.followup.project, null);
+    assert.equal(online.body.followup.followupScope, null);
     assert.equal(onsite.body.followup.nextAction, "");
     assert.equal(onsite.body.followup.recordedBy.id, f.salesA.id);
 
@@ -244,13 +250,27 @@ test("首发页面使用运行时能力控制入口且没有自助注册文案",
   const allowed = source.match(/function pageAllowed\([\s\S]*?\n\}/)?.[0];
   const nav = source.match(/function navItems\([\s\S]*?\n\}/)?.[0];
   assert.ok(allowed && nav);
-  const context = vm.createContext({ state: {}, isCoreLaunch: () => true });
+  const context = vm.createContext({ state: { runtime: { enabledModules: ["survey-records"] } }, isCoreLaunch: () => true });
   vm.runInContext(`${allowed}\n${nav}`, context);
   for (const user of [{ role: "MANAGER", positionCode: "RND_MANAGER" }, { role: "MANAGER", positionCode: "GENERAL_MANAGER" }, { role: "VP" }]) {
     context.state.user = user;
     assert.equal(context.pageAllowed("customers"), true);
     assert.equal(context.pageAllowed("quotes"), true);
+    assert.equal(context.pageAllowed("contracts"), true);
+    assert.equal(context.pageAllowed("templates"), true);
     assert.equal(context.pageAllowed("settings"), false);
-    assert.deepEqual(Array.from(context.navItems(), item => item[0]), ["customers", "quotes"]);
+    assert.equal(context.pageAllowed("survey-records"), user.role !== "VP");
+    assert.deepEqual(Array.from(context.navItems(), item => item[0]), user.role === "VP"
+      ? ["customers", "quotes", "contracts", "templates"] : ["customers", "survey-records", "quotes", "contracts", "templates"]);
+  }
+  context.state.user = { role: "PRESALES" };
+  context.isCoreLaunch = () => false;
+  const fullNav = Array.from(context.navItems(), item => item[0]);
+  assert.equal(fullNav.indexOf("survey-records"), fullNav.indexOf("customers") + 1);
+  context.state.runtime.enabledModules = ["customers", "quotes"];
+  for (const core of [true, false]) {
+    context.isCoreLaunch = () => core;
+    assert.equal(context.pageAllowed("survey-records"), false);
+    assert.ok(context.navItems().every(([key]) => key !== "survey-records"));
   }
 });

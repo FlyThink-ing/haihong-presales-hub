@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { Document, Packer, Paragraph } from "docx";
 import { deleteAttachment, getAttachmentDownload, getAttachmentSnapshotDownload, listAttachments, uploadAttachment } from "../server/attachment-service.js";
 import { createSurvey, completeSurvey, updateSurvey } from "../server/survey-service.js";
-import { createApprovedQuoteRevision, createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { createApprovedQuoteRevision, createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { transferCustomer } from "../server/customer-service.js";
 import { createFollowup } from "../server/customer-activity-service.js";
 import { getCustomerWorkspace } from "../server/customer-workspace-service.js";
@@ -95,7 +96,7 @@ test("报价提交冻结精确附件，审批沿用同一快照，退回草稿�
   );
   const quoteAttachment = await quoteFile("报价范围说明.docx");
   const attached = await uploadAttachment(f.db, f.config, f.salesA, { targetType: "QUOTE_VERSION", targetId: quote.id }, quoteAttachment);
-  const submitted = submitQuote(f.db, f.salesA, quote.id);
+  const submitted = submitDemoQuote(f.db, f.salesA, quote.id);
   assert.equal(submitted.attachments.mode, "SNAPSHOT");
   assert.equal(submitted.attachments.items[0].attachmentVersionId, attached.currentVersionId);
   const storedSnapshot = JSON.parse(f.db.prepare(`SELECT snapshot_json FROM quote_versions WHERE id = ?`).get(quote.id).snapshot_json);
@@ -118,7 +119,7 @@ test("报价提交冻结精确附件，审批沿用同一快照，退回草稿�
 
   const returnedQuote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "RETURN"));
   await uploadAttachment(f.db, f.config, f.salesA, { targetType: "QUOTE_VERSION", targetId: returnedQuote.id }, await quoteFile("退回复制.docx"));
-  submitQuote(f.db, f.salesA, returnedQuote.id);
+  submitDemoQuote(f.db, f.salesA, returnedQuote.id);
   const rejected = decideQuote(f.db, f.manager, returnedQuote.id, { decision: "REJECTED", comment: "虚构退回修改" });
   const copied = listAttachments(f.db, f.salesA, { targetType: "QUOTE_VERSION", targetId: rejected.successorVersionId });
   assert.equal(copied.items.length, 1);
@@ -133,7 +134,7 @@ test("权限随客户转让即时重算，副总可查看报价附件，客户�
   const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "VP"));
   const quoteAttachment = await quoteFile("副总可审阅.docx");
   await uploadAttachment(f.db, f.config, f.salesA, { targetType: "QUOTE_VERSION", targetId: quote.id }, quoteAttachment);
-  submitQuote(f.db, f.salesA, quote.id);
+  submitDemoQuote(f.db, f.salesA, quote.id);
   const snapshotId = f.db.prepare(`SELECT id FROM business_attachment_snapshots WHERE snapshot_owner_id = ?`).get(quote.id).id;
   assert.deepEqual(getAttachmentSnapshotDownload(f.db, f.config, f.vp, snapshotId).buffer, quoteAttachment.buffer);
   decideQuote(f.db, f.manager, quote.id, { decision: "APPROVED", comment: "进入终审" });
@@ -150,7 +151,7 @@ test("归档字节被篡改时当前附件和快照下载都阻断", async t => 
   const { customer, project } = addCustomerAndProject(f.db, f.salesA);
   const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "TAMPER"));
   const attachment = await uploadAttachment(f.db, f.config, f.salesA, { targetType: "QUOTE_VERSION", targetId: quote.id }, await quoteFile());
-  submitQuote(f.db, f.salesA, quote.id);
+  submitDemoQuote(f.db, f.salesA, quote.id);
   const storageKey = f.db.prepare(`SELECT storage_key FROM stored_files WHERE id = ?`).get(attachment.currentVersion.fileId).storage_key;
   fs.writeFileSync(path.join(f.storagePath, ...storageKey.split("/")), PDF2);
   assert.throws(() => getAttachmentDownload(f.db, f.config, f.salesA, attachment.id), error => error.code === "ATTACHMENT_FILE_TAMPERED");

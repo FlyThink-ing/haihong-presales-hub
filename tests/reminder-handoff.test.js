@@ -8,7 +8,8 @@ import Database from "better-sqlite3";
 import { changeUserManager, createUser, setUserActive } from "../server/auth-service.js";
 import { createCustomer, getCustomer, transferCustomer } from "../server/customer-service.js";
 import { createDatabase } from "../server/database.js";
-import { createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { actOnReminder, createReminder, getReminder, listReminderEvents } from "../server/reminder-service.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 
@@ -58,7 +59,7 @@ test("待部门负责人报价 HTTP 交接只更新待办归属和日志，旧�
     const versions = [];
     for (let index = 0; index < 3; index++) {
       const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, `交接${index}`));
-      submitQuote(f.db, f.salesA, quote.id);
+      submitDemoQuote(f.db, f.salesA, quote.id);
       if (index > 0) decideQuote(f.db, f.manager, quote.id, { decision: "APPROVED", comment: "虚构一级通过" });
       if (index > 1) decideQuote(f.db, f.generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部二审通过" });
       if (index > 1) decideQuote(f.db, f.vp, quote.id, { decision: "APPROVED", comment: "虚构终审通过" });
@@ -96,10 +97,10 @@ test("待审经理停用后 HTTP 历史读取不受阻，写入门禁保留且�
   try {
     const { customer, project } = addCustomerAndProject(f.db, f.salesA, "停用经理历史");
     const pending = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "待审"));
-    submitQuote(f.db, f.salesA, pending.id);
+    submitDemoQuote(f.db, f.salesA, pending.id);
     const draft = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "草稿"));
     const approved = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "已终审"));
-    submitQuote(f.db, f.salesA, approved.id);
+    submitDemoQuote(f.db, f.salesA, approved.id);
     decideQuote(f.db, f.manager, approved.id, { decision: "APPROVED", comment: "虚构一级通过" });
     decideQuote(f.db, f.generalManager, approved.id, { decision: "APPROVED", comment: "虚构综合部二审通过" });
     decideQuote(f.db, f.vp, approved.id, { decision: "APPROVED", comment: "虚构终审通过" });

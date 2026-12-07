@@ -15,7 +15,8 @@ import { createContractDraft, getContractFileDownload } from "../server/contract
 import { nowIso } from "../server/database.js";
 import { getFileForDownload } from "../server/file-service.js";
 import { getImportJobWithWorkbook, importCustomerBatch, uploadCustomerWorkbook } from "../server/import-service.js";
-import { createQuote, decideQuote, getQuoteVersion, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote, getQuoteVersion } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { createReminder } from "../server/reminder-service.js";
 import { createSurvey } from "../server/survey-service.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase } from "./test-utils.js";
@@ -147,7 +148,7 @@ test("客户工作区正式 HTTP 接口覆盖四角色、空态、跟进纠错�
   assert.deepEqual((await request(vp, "/api/customers")).body.items.map(item => item.id), [customer.id]);
   assert.equal((await request(manager, `/api/customers/${customer.id}`, "PATCH", { notes: "不可写入" })).status, 403);
   const followup = await request(salesA, `/api/customers/${customer.id}/followups`, "POST", {
-    method: "MEETING", occurredAt: "2026-08-27T01:00:00.000Z", content: "虚构原始跟进", nextAction: "虚构下一步"
+    method: "MEETING", occurredAt: "2026-08-27T01:00:00.000Z", content: "虚构原始跟进", nextAction: "虚构下一步", followupScope: "CUSTOMER"
   });
   assert.equal(followup.status, 201);
   const followupUrl = `/api/followups/${followup.body.followup.id}`;
@@ -198,7 +199,7 @@ test("客户工作区按原权限汇聚八区域，跨范围领导仅查看基�
       title: "虚构客户软件调研"
     });
     const quote = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "WORKSPACE"));
-    submitQuote(db, salesA, quote.id);
+    submitDemoQuote(db, salesA, quote.id);
     decideQuote(db, manager, quote.id, { decision: "APPROVED", comment: "虚构一级审批通过" });
     decideQuote(db, generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部审批通过" });
     decideQuote(db, vp, quote.id, { decision: "APPROVED", comment: "虚构终审通过" });
@@ -323,7 +324,7 @@ test("客户工作区保留报价历史版本和对应审批日志", () => {
   try {
     const { customer, project } = addCustomerAndProject(db, salesA, "报价历史汇聚");
     const original = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "WORKSPACE-HISTORY"));
-    submitQuote(db, salesA, original.id);
+    submitDemoQuote(db, salesA, original.id);
     const returned = decideQuote(db, manager, original.id, { decision: "REJECTED", comment: "虚构历史退回意见" });
     const workspace = getCustomerWorkspace(db, salesA, customer.id);
     assert.deepEqual(workspace.quotes.map(item => item.id), [returned.successorVersionId, original.id]);

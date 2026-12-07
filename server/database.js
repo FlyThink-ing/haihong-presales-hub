@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 
 const schemaPath = fileURLToPath(new URL("./schema.sql", import.meta.url));
@@ -16,14 +17,33 @@ export function createDatabase(filename) {
   ensureColumn(db, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0,1))");
   ensureColumn(db, "users", "position_code", "TEXT CHECK (position_code IS NULL OR position_code IN ('RND_MANAGER','GENERAL_MANAGER'))");
   ensureColumn(db, "users", "email", "TEXT");
+  ensureColumn(db, "template_center_versions", "request_key", "TEXT");
+  ensureColumn(db, "template_center_versions", "request_digest", "TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS template_center_request_idx ON template_center_versions(uploaded_by, request_key) WHERE request_key IS NOT NULL");
   db.prepare(`UPDATE users SET position_code = 'RND_MANAGER' WHERE role = 'MANAGER' AND position_code IS NULL`).run();
   ensureColumn(db, "followups", "occurred_precision", "TEXT NOT NULL DEFAULT 'DATETIME' CHECK (occurred_precision IN ('DATETIME','DAY'))");
   ensureColumn(db, "followups", "is_historical", "INTEGER NOT NULL DEFAULT 0 CHECK (is_historical IN (0,1))");
+  ensureColumn(db, "followups", "followup_scope", "TEXT CHECK (followup_scope IS NULL OR followup_scope IN ('PROJECT','CUSTOMER'))");
   migrateFollowupMethods(db);
   ensureColumn(db, "visit_import_entries", "previewed_by", "TEXT REFERENCES users(id)");
   migrateStoredFiles(db);
+  migrateSurveyRecordAttachments(db);
+  migrateSurveyFeasibilitySnapshots(db);
   migrateReminderResolution(db);
   migrateCustomersRegisteredOnNullable(db);
+  db.transaction(() => {
+    const hasRelationship = db.pragma("table_info(customers)").some(column => column.name === "relationship_status");
+    ensureColumn(db, "customers", "relationship_status", "TEXT NOT NULL DEFAULT 'POTENTIAL' CHECK (relationship_status IN ('POTENTIAL','DEAL'))");
+    if (!hasRelationship) db.prepare("UPDATE customers SET relationship_status = 'DEAL' WHERE status = '合同签订完成'").run();
+    // 历史客户阶段不能分配给多个独立项目；保留原值，项目阶段由负责人确认。
+    ensureColumn(db, "projects", "stage", "TEXT CHECK (stage IS NULL OR stage IN ('初期接洽','现场调研','方案&报价','报价完成&商务洽谈','合同签订完成','丢标','中止'))");
+  })();
+  ensureColumn(db, "customers", "industries_json", "TEXT");
+  ensureColumn(db, "customers", "customer_group", "TEXT");
+  ensureColumn(db, "customers", "deleted_at", "TEXT");
+  ensureColumn(db, "customers", "deleted_by", "TEXT REFERENCES users(id)");
+  ensureColumn(db, "quotes", "deleted_at", "TEXT");
+  ensureColumn(db, "quotes", "deleted_by", "TEXT REFERENCES users(id)");
   ensureColumn(db, "customers", "map_x_percent", "REAL CHECK (map_x_percent >= 0 AND map_x_percent <= 100)");
   ensureColumn(db, "customers", "map_y_percent", "REAL CHECK (map_y_percent >= 0 AND map_y_percent <= 100)");
   ensureColumn(db, "customers", "map_asset_sha256", "TEXT");
@@ -36,6 +56,8 @@ export function createDatabase(filename) {
   ensureColumn(db, "quote_versions", "draft_saved_at", "TEXT");
   ensureColumn(db, "quote_versions", "metadata_json", "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, "quote_versions", "approval_stage", "TEXT CHECK (approval_stage IS NULL OR approval_stage IN ('MANAGER','GENERAL_MANAGER','VP'))");
+  ensureColumn(db, "quote_versions", "submitted_by", "TEXT REFERENCES users(id)");
+  ensureColumn(db, "uploaded_contracts", "project_id", "TEXT REFERENCES projects(id)");
   migrateQuoteApprovalStages(db);
   db.prepare(`UPDATE quote_versions SET approval_stage = 'MANAGER' WHERE status = 'PENDING_MANAGER' AND approval_stage IS NULL`).run();
   db.prepare(`UPDATE quote_versions SET approval_stage = 'VP' WHERE status = 'PENDING_VP' AND approval_stage IS NULL`).run();
@@ -47,9 +69,23 @@ export function createDatabase(filename) {
   ensureColumn(db, "contract_attachment_versions", "final_discount_cents", "INTEGER NOT NULL DEFAULT 0");
   migrateLegacyContractAttachmentTotals(db);
   ensureContractColumns(db);
+  seedTemplateCategories(db);
   seedSurveyTemplate(db);
   seedSopKnowledge(db);
   return db;
+}
+
+function seedTemplateCategories(db) {
+  const insert = db.prepare("INSERT OR IGNORE INTO template_center_categories (id, value, is_active, used_at, created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?)");
+  const markUsed = db.prepare("UPDATE template_center_categories SET used_at = COALESCE(used_at, ?) WHERE value = ?");
+  const values = db.prepare("SELECT DISTINCT category FROM template_center_templates WHERE category IS NOT NULL AND TRIM(category) <> ''").all();
+  const now = nowIso();
+  db.transaction(() => {
+    for (const row of values) {
+      insert.run(randomUUID(), row.category, now, now, now);
+      markUsed.run(now, row.category);
+    }
+  })();
 }
 
 function ensureContractColumns(db) {
@@ -95,7 +131,7 @@ function migrateFollowupMethods(db) {
   const definition = fs.readFileSync(schemaPath, "utf8").match(/CREATE TABLE IF NOT EXISTS followups \([\s\S]*?\n\);/)?.[0];
   if (!definition) throw new Error("客户跟进迁移缺少表定义");
   const replacement = definition.replace("CREATE TABLE IF NOT EXISTS followups", "CREATE TABLE followups_method_new");
-  const columns = `id, customer_id, project_id, contact_id, method, occurred_at, occurred_precision, is_historical,
+  const columns = `id, customer_id, project_id, followup_scope, contact_id, method, occurred_at, occurred_precision, is_historical,
     participants_json, content, customer_feedback, next_action, recorded_by, created_at, updated_at`;
   db.pragma("foreign_keys = OFF");
   try {
@@ -133,6 +169,46 @@ function migrateStoredFiles(db) {
     db.pragma("legacy_alter_table = OFF");
     db.pragma("foreign_keys = ON");
   }
+}
+
+function migrateSurveyRecordAttachments(db) {
+  const current = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'business_attachments'").get().sql;
+  if (current.includes("'SURVEY_RECORD'")) return;
+  const definition = fs.readFileSync(schemaPath, "utf8").match(/CREATE TABLE IF NOT EXISTS business_attachments \([\s\S]*?\n\);/)?.[0];
+  if (!definition) throw new Error("调研记录附件迁移缺少表定义");
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(definition.replace("IF NOT EXISTS business_attachments", "business_attachments_new"));
+      db.exec(`
+        INSERT INTO business_attachments_new SELECT * FROM business_attachments;
+        DROP TABLE business_attachments;
+        ALTER TABLE business_attachments_new RENAME TO business_attachments;
+        CREATE INDEX business_attachments_target_idx ON business_attachments(target_type, target_id, target_key, is_deleted, created_at);
+        CREATE INDEX business_attachments_customer_idx ON business_attachments(customer_id, is_deleted, created_at);
+      `);
+      if (db.pragma("foreign_key_check").length) throw new Error("调研记录附件迁移外键校验失败");
+    }).immediate();
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
+}
+
+function migrateSurveyFeasibilitySnapshots(db) {
+  db.transaction(() => {
+    const current = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'business_attachment_snapshots'").get().sql;
+    if (current.includes("'SURVEY_FEASIBILITY'")) return;
+    const definition = fs.readFileSync(schemaPath, "utf8").match(/CREATE TABLE IF NOT EXISTS business_attachment_snapshots \([\s\S]*?\n\);/)?.[0];
+    if (!definition) throw new Error("调研技术评审附件迁移缺少表定义");
+    db.exec(definition.replace("IF NOT EXISTS business_attachment_snapshots", "business_attachment_snapshots_new"));
+    db.exec(`
+      INSERT INTO business_attachment_snapshots_new SELECT * FROM business_attachment_snapshots;
+      DROP TABLE business_attachment_snapshots;
+      ALTER TABLE business_attachment_snapshots_new RENAME TO business_attachment_snapshots;
+      CREATE INDEX business_attachment_snapshots_owner_idx ON business_attachment_snapshots(snapshot_kind, snapshot_owner_id, created_at);
+    `);
+    if (db.pragma("foreign_key_check").length) throw new Error("调研技术评审附件迁移外键校验失败");
+  }).immediate();
 }
 
 function migrateQuoteApprovalStages(db) {

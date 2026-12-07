@@ -9,7 +9,7 @@ export function createClientId() {
 
 export function buildCustomerFilterQuery(filters = {}) {
   const params = new URLSearchParams();
-  for (const key of ["search", "ownerId", "status", "source", "customerType", "industry", "region", "registeredFrom", "registeredTo"]) {
+  for (const key of ["search", "ownerId", "status", "relationshipStatus", "projectStage", "starredOnly", "starredFirst", "source", "customerType", "industry", "region", "registeredFrom", "registeredTo"]) {
     const value = String(filters[key] || "").trim();
     if (value) params.set(key, value);
   }

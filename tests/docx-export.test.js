@@ -12,7 +12,8 @@ import { uploadAttachment } from "../server/attachment-service.js";
 import { createUser, login } from "../server/auth-service.js";
 import { __test as docxInternals, exportApprovedQuoteDocx, exportSurveyDocx } from "../server/docx-service.js";
 import { getFileForDownload } from "../server/file-service.js";
-import { createQuote, decideQuote, getQuoteVersion, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote, getQuoteVersion } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { sha256 } from "../server/security.js";
 import { completeSurvey, createSurvey, updateSurvey } from "../server/survey-service.js";
 import { addCustomerAndProject, completeSurveyResponse, sampleQuoteInput, setupBase } from "./test-utils.js";
@@ -81,7 +82,7 @@ test("审批报价 Word 只使用终审快照并按对客模板展示项目总�
     const config = { storagePath };
     const { customer, project } = addCustomerAndProject(db, salesA, "报价导出");
     const quote = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "DOCX"));
-    submitQuote(db, salesA, quote.id);
+    submitDemoQuote(db, salesA, quote.id);
     decideQuote(db, manager, quote.id, { decision: "APPROVED", comment: "虚构一级审批通过" });
     decideQuote(db, generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部二审通过" });
     decideQuote(db, vp, quote.id, { decision: "APPROVED", comment: "虚构终审通过" });
@@ -146,7 +147,7 @@ test("对客报价 Word 使用 13% 含税录入、报价元数据和费用明细
     assert.equal(quote.items[0].untaxedUnitPriceCents, 9823);
     assert.equal(quote.items[0].taxedAmountCents, 11_100);
     assert.equal(quote.detailItems[0].taxedAmountCents, 11_100);
-    submitQuote(db, salesA, quote.id);
+    submitDemoQuote(db, salesA, quote.id);
     decideQuote(db, manager, quote.id, { decision: "APPROVED", comment: "虚构格式一级通过" });
     decideQuote(db, generalManager, quote.id, { decision: "APPROVED", comment: "虚构格式综合部二审通过" });
     decideQuote(db, vp, quote.id, { decision: "APPROVED", comment: "虚构格式终审通过" });
@@ -175,7 +176,7 @@ test("报价提交冻结的 Word 附件按原文件字节并入对客报价包",
       mimetype: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: attachmentBuffer
     });
-    submitQuote(db, salesA, quote.id);
+    submitDemoQuote(db, salesA, quote.id);
     decideQuote(db, manager, quote.id, { decision: "APPROVED", comment: "虚构附件一级通过" });
     decideQuote(db, generalManager, quote.id, { decision: "APPROVED", comment: "虚构附件综合部二审通过" });
     decideQuote(db, vp, quote.id, { decision: "APPROVED", comment: "虚构附件终审通过" });

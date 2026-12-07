@@ -8,7 +8,8 @@ import { Document, Packer, Paragraph } from "docx";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { loadConfig } from "../server/config.js";
-import { createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { uploadAttachment } from "../server/attachment-service.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 
@@ -66,7 +67,7 @@ test("已审批的旧网页报价也不能通过接口导出 Word，既有快照
   });
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "报价导出关闭");
   const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id));
-  submitQuote(f.db, f.salesA, quote.id);
+  submitDemoQuote(f.db, f.salesA, quote.id);
   for (const actor of [f.manager, f.generalManager, f.vp]) decideQuote(f.db, actor, quote.id, { decision: "APPROVED", comment: "虚构审核通过" });
   const before = f.db.prepare(`SELECT status, snapshot_json, snapshot_hash FROM quote_versions WHERE id = ?`).get(quote.id);
   const fileCount = f.db.prepare(`SELECT COUNT(*) AS n FROM stored_files`).get().n;

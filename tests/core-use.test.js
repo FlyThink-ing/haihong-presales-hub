@@ -9,7 +9,8 @@ import { createContact, createFollowup } from "../server/customer-activity-servi
 import { listCustomers, transferCustomer, updateCustomer, updateCustomerMapPoint } from "../server/customer-service.js";
 import { createCustomerDictionaryOption } from "../server/customer-dictionary-service.js";
 import { getMapOverview } from "../server/map-service.js";
-import { createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { createReminder, listReminderRelatedTargets, listReminders } from "../server/reminder-service.js";
 import { sha256 } from "../server/security.js";
 import { buildCustomerFilterQuery, createClientId, createLatestRequestGate, currentFollowupDate, followupWeekRange, normalizedMapPosition, reminderTargetAction, shouldShowSignedStatusSuggestion } from "../web/core-use-ui.js";
@@ -117,7 +118,7 @@ test("地图仅叠加有权客户点位，人工选点重新鉴权并记录前�
     assert.equal(getMapOverview(f.db, storagePath, f.salesA).customerPoints.length, 1);
 
     const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "MAP-VP"));
-    submitQuote(f.db, f.salesA, quote.id);
+    submitDemoQuote(f.db, f.salesA, quote.id);
     decideQuote(f.db, f.manager, quote.id, { decision: "APPROVED", comment: "虚构地图终审权限" });
     decideQuote(f.db, f.generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部审核" });
     const vpMap = getMapOverview(f.db, storagePath, f.vp);

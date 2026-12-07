@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { createQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { actOnReminder, createReminder } from "../server/reminder-service.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 
@@ -11,7 +12,7 @@ test("行动工作台只把真正未完成事项计入，并返回权限内待�
   try {
     const { customer, project } = addCustomerAndProject(f.db, f.salesA, "行动工作台");
     const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "DASHBOARD"));
-    submitQuote(f.db, f.salesA, quote.id);
+    submitDemoQuote(f.db, f.salesA, quote.id);
     const future = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
     createReminder(f.db, f.salesA, { customerId: customer.id, assigneeId: f.salesA.id, title: "虚构未来行动", remindAt: future });
     const unable = createReminder(f.db, f.manager, { customerId: customer.id, assigneeId: f.salesA.id, title: "虚构待确认行动", remindAt: future });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -18,7 +20,8 @@ const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8"
 test("标准模板下载继承登录权限，并按原字节提供运维配置的 Word", async t => {
   const f = setupBase();
   const actors = [f.admin, f.salesA, f.manager, f.vp];
-  const config = { launchProfile: "CORE", dataMode: "TEST", sessionHours: 1, secureCookie: false, quoteStandardTemplatePath: fixturePath };
+  const storagePath = fs.mkdtempSync(path.join(os.tmpdir(), "hh-template-test-"));
+  const config = { launchProfile: "CORE", dataMode: "TEST", sessionHours: 1, secureCookie: false, quoteStandardTemplatePath: fixturePath, storagePath };
   const api = await startTestApi(f.db, f.admin, actors, config);
   const anonymous = createApp({ db: f.db, config }).listen(0, "127.0.0.1");
   await once(anonymous, "listening");
@@ -26,6 +29,7 @@ test("标准模板下载继承登录权限，并按原字节提供运维配置�
     await api.close();
     await new Promise(resolve => anonymous.close(resolve));
     f.db.close();
+    fs.rmSync(storagePath, { recursive: true, force: true });
   });
   const route = "/api/quote-template/download";
   const withoutLogin = await fetch(`http://127.0.0.1:${anonymous.address().port}${route}`);
@@ -74,7 +78,7 @@ test("识别标准模板中未替换的必填标记，客户联系人和电话�
   assert.ok(units.some(unit => unit.text.includes("{{客户电话}}")));
 });
 
-test("报价页面隐藏新建入口，售前仍可上传、下载模板并操作历史报价", async () => {
+test("报价页面移除模板下载入口，售前仍可上传和操作历史报价", async () => {
   const head = source.match(/function pageHead\([\s\S]*?\n\}/)?.[0];
   const renderer = source.match(/async function renderQuotes\([\s\S]*?\n\}/)?.[0];
   const statuses = source.match(/const quoteStatusLabels = \{[^;]+\};/)?.[0];
@@ -91,13 +95,13 @@ test("报价页面隐藏新建入口，售前仍可上传、下载模板并操�
   for (const role of ["PRESALES", "ADMIN", "MANAGER", "VP"]) {
     state.user.role = role;
     await vm.runInContext("renderQuotes(content, { reload: false })", context);
-    assert.match(content.innerHTML, /data-action="download-quote-template"/);
+    assert.doesNotMatch(content.innerHTML, /data-action="download-quote-template"/);
     const filter = content.innerHTML.match(/<select id="quote-status-filter">([\s\S]*?)<\/select>/)?.[1];
     assert.ok(filter);
-    assert.deepEqual([...filter.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map(match => match[1]), ["全部状态", "未发送", "待我审批", "审核通过"]);
+    assert.deepEqual([...filter.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map(match => match[1]), ["全部状态", "未发送", "待我审批", "已生效"]);
     assert.doesNotMatch(content.innerHTML, /data-action="new-quote"|page-head-sticky/);
     assert.match(content.innerHTML, /data-quote-view="old-quote"/);
-    assert.match(content.innerHTML, /<th>报价编号<\/th><th>客户<\/th><th>最终报价（含税）<\/th>/);
+    assert.match(content.innerHTML, /<th>报价编号<\/th><th>客户 \/ 项目<\/th><th>最终报价（含税）<\/th><th>提交人<\/th>/);
     assert.match(content.innerHTML, /data-label="报价编号"[^>]*><div>BJ-OLD · V1\.0/);
     assert.match(content.innerHTML, /data-label="最终报价（含税）"[^>]*><div><strong>金额18000<\/strong>/);
     assert.match(content.innerHTML, /优惠 金额2000/);
@@ -129,7 +133,7 @@ test("报价页面隐藏新建入口，售前仍可上传、下载模板并操�
   assert.match(source, /data-quote-edit=/);
 });
 
-test("精简版和完整版客户档案均隐藏创建入口并保留历史报价操作", async () => {
+test("精简版和完整版客户档案均提供上传报价并保留历史报价操作", async () => {
   const core = source.match(/async function openCoreCustomerDetail\([\s\S]*?\n\}/)?.[0];
   const full = source.match(/async function openCustomerDetail\([\s\S]*?\n\}/)?.[0];
   const followups = source.match(/function renderCoreFollowups\([\s\S]*?\n\}/)?.[0];
@@ -139,45 +143,30 @@ test("精简版和完整版客户档案均隐藏创建入口并保留历史报�
   const workspace = { customer, permissions: { canMaintainActivity: true }, projects: [], contacts: [], followups: [], reminders: [], surveys: [], quotes: [quote], contracts: [], files: [], businessAttachments: {}, auditLogs: [] };
   const dialogs = [];
   const context = vm.createContext({
-    state: {}, api: async () => workspace, isCoreLaunch: () => false, CUSTOMER_DETAIL_TABS,
+    customerRelationshipLabels: { POTENTIAL: "潜在客户", DEAL: "已成交客户" },
+    customerStarButton: () => "", customerProjectsPanel: () => "", customerProjectOverview: () => "",
+    state: { user: { role: "ADMIN" } }, api: async () => workspace, isCoreLaunch: () => false, CUSTOMER_DETAIL_TABS,
     document: { querySelector: () => ({ isConnected: true }) }, openDialog: (_title, html) => dialogs.push(html),
     escapeHtml: value => String(value ?? ""), formatTime: () => "—", formatMoney: () => "0.00",
     customerTabButton: () => "", activateCustomerTab: () => {}, quoteStatusLabel: () => "未发送",
-    canDecideQuote: () => false, attachmentBlock: () => ""
+    canDecideQuote: () => false, attachmentBlock: () => "", uploadedContractRows: () => "", surveyRecordCustomerPanel: () => ""
   });
-  vm.runInContext(`${followups}\n${core}\n${full}`, context);
+  const quoteRows = source.match(/function customerQuoteRows\([\s\S]*?\n\}/)?.[0];
+  assert.ok(quoteRows);
+  vm.runInContext(`${quoteRows}\n${followups}\n${core}\n${full}`, context);
   for (const name of ["openCoreCustomerDetail", "openCustomerDetail"]) {
     await vm.runInContext(`${name}("customer", "quotes")`, context);
     const html = dialogs.at(-1);
     assert.doesNotMatch(html, /data-customer-quote-new|\+ 创建报价/);
+    assert.match(html, /data-action="new-uploaded-quote" data-customer-id="customer"/);
     assert.match(html, /data-quote-view="old-quote"/);
     assert.match(html, /data-quote-edit="old-quote"/);
     assert.match(html, /data-quote-submit="old-quote"/);
+    assert.match(html, /data-uploaded-contract-new="customer"/);
+    assert.doesNotMatch(html, /<span>客户情况总结<\/span>|<span>备注<\/span>/);
+    workspace.permissions.canMaintainActivity = false;
+    await vm.runInContext(`${name}("customer", "quotes")`, context);
+    assert.doesNotMatch(dialogs.at(-1), /data-action="new-uploaded-quote"/);
+    workspace.permissions.canMaintainActivity = true;
   }
-});
-
-test("模板下载成功触发 Word 保存，错误时不保存错误内容", async () => {
-  const download = source.match(/async function downloadQuoteTemplate\([\s\S]*?\n\}/)?.[0];
-  assert.ok(download);
-  const steps = [];
-  const link = { click: () => steps.push("click"), remove: () => steps.push("remove") };
-  const good = vm.createContext({
-    fetch: async path => { assert.equal(path, "/api/quote-template/download"); return { ok: true, blob: async () => "虚构模板内容" }; },
-    URL: { createObjectURL: () => "blob:template", revokeObjectURL: value => { assert.equal(value, "blob:template"); steps.push("revoke"); } },
-    document: { createElement: () => link, body: { append: value => { assert.equal(value, link); steps.push("append"); } } },
-    setTimeout: callback => callback()
-  });
-  vm.runInContext(download, good);
-  await vm.runInContext("downloadQuoteTemplate()", good);
-  assert.equal(link.href, "blob:template");
-  assert.equal(link.download, "软件报价单标准模板.docx");
-  assert.deepEqual(steps, ["append", "click", "remove", "revoke"]);
-  let clicked = false;
-  const context = vm.createContext({
-    fetch: async () => ({ ok: false, json: async () => ({ error: { message: "请先登录" } }) }),
-    document: { createElement() { clicked = true; } }
-  });
-  vm.runInContext(download, context);
-  await assert.rejects(() => vm.runInContext("downloadQuoteTemplate()", context), /请先登录/);
-  assert.equal(clicked, false);
 });

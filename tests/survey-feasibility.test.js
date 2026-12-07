@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { Document, Packer, Paragraph } from "docx";
+import { uploadAttachment } from "../server/attachment-service.js";
+import { createQuote } from "../server/quote-service.js";
+import { submitSurveyReview } from "../server/survey-feasibility-service.js";
+import { createSurveyRecord, updateSurveyRecord } from "../server/survey-record-service.js";
+import { seedDemoSurveyReview } from "../scripts/demo-survey-review.js";
+import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
+
+test("技术评审给研发部经理固定结论和附件，原调研可继续更新并重新送评", async t => {
+  const f = setupBase();
+  t.after(() => f.db.close());
+  const storagePath = fs.mkdtempSync(path.join(os.tmpdir(), "hh-survey-review-"));
+  t.after(() => fs.rmSync(storagePath, { recursive: true, force: true }));
+  const config = { storagePath, launchProfile: "CORE" };
+  const { customer, project } = addCustomerAndProject(f.db, f.salesA, "调研评审");
+  f.db.prepare("UPDATE users SET manager_id = ? WHERE id = ?").run(f.generalManager.id, f.salesA.id);
+  const bytes = message => Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph(message)] }] }));
+  const original = await bytes("虚构原需求");
+  const edited = await bytes("虚构补充需求");
+  const input = { customerId: customer.id, projectId: project.id, surveyedOn: "2026-11-29", conclusion: "需验证设备状态采集", pendingItems: "客户确认接口" };
+  const record = await createSurveyRecord(f.db, config, f.salesA, input);
+
+  const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA, f.manager, f.generalManager, f.managerOther, f.salesOther, f.vp], config);
+  t.after(() => api.close());
+  const recordRoute = `/api/survey-records/${record.id}`;
+  const route = `${recordRoute}/reviews`;
+  const approvalList = "/api/survey-records?approvalList=1";
+  assert.equal((await api.request(f.salesA, approvalList)).body.items[0].reviewStatus, "UNSUBMITTED");
+  const withoutAttachment = await api.request(f.salesA, route, "POST", { requestedScope: "评估 A01 设备接入", expectedRevision: record.revision, attachmentVersionIds: [] });
+  assert.equal(withoutAttachment.status, 422);
+  assert.equal(withoutAttachment.body.error.code, "SURVEY_REVIEW_ATTACHMENT_REQUIRED");
+  assert.deepEqual((await api.request(f.salesA, route)).body.items, []);
+  const attachment = await uploadAttachment(f.db, config, f.salesA, { targetType: "SURVEY_RECORD", targetId: record.id }, { originalname: "需求说明.docx", buffer: original });
+  const payload = { requestedScope: "评估 A01 设备接入", expectedRevision: record.revision, attachmentVersionIds: [attachment.currentVersionId] };
+  const ambiguous = await api.request(f.salesA, route, "POST", payload);
+  assert.equal(ambiguous.body.error.code, "SURVEY_REVIEW_MANAGER_REQUIRED");
+  f.db.prepare("UPDATE users SET is_active = 0 WHERE id = ?").run(f.managerOther.id);
+  assert.equal((await api.request(f.salesA, route, "POST", { ...payload, attachmentVersionIds: [] })).body.error.code, "SURVEY_REVIEW_SOURCE_CHANGED");
+  assert.equal((await api.request(f.generalManager, route, "POST", payload)).status, 403);
+  const submitted = await api.request(f.salesA, route, "POST", payload);
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+  const review = submitted.body;
+  const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id));
+  const quoteSubmit = `/api/quote-versions/${quote.id}/submit`;
+  assert.equal((await api.request(f.salesA, quoteSubmit, "POST", {})).body.error.code, "QUOTE_SURVEY_REVIEW_REQUIRED");
+  assert.equal((await api.request(f.salesA, quoteSubmit, "POST", { surveyReviewId: review.id })).body.error.code, "QUOTE_SURVEY_REVIEW_INVALID");
+  assert.equal(review.reviewer.id, f.manager.id);
+  assert.equal(review.canDecide, false);
+  assert.equal((await api.request(f.salesA, route, "POST", payload)).body.error.code, "SURVEY_REVIEW_ALREADY_PENDING");
+  assert.equal((await api.request(f.manager, recordRoute)).status, 404);
+  const { items: pendingRows } = (await api.request(f.manager, approvalList)).body;
+  assert.equal(pendingRows.length, 1);
+  assert.deepEqual({ id: pendingRows[0].pendingReviewId, status: pendingRows[0].reviewStatus, canReview: pendingRows[0].canReview,
+    reviewOnly: pendingRows[0].reviewOnly, attachmentCount: pendingRows[0].attachmentCount }, {
+    id: review.id, status: "PENDING", canReview: true, reviewOnly: true, attachmentCount: 1
+  });
+  assert.equal((await api.request(f.salesA, approvalList)).body.items[0].canReview, false);
+  assert.equal((await api.request(f.generalManager, approvalList)).body.items[0].canReview, false);
+  assert.deepEqual((await api.request(f.salesOther, approvalList)).body.items, []);
+  assert.deepEqual((await api.request(f.manager, `${approvalList}&from=2026-11-30`)).body.items, []);
+  assert.deepEqual((await api.request(f.manager, `${approvalList}&query=其他客户`)).body.items, []);
+  assert.deepEqual((await api.request(f.manager, "/api/survey-feasibility/pending")).body.items.map(item => item.id), [review.id]);
+  assert.deepEqual((await api.request(f.generalManager, "/api/survey-feasibility/pending")).body.items, []);
+
+  const updated = updateSurveyRecord(f.db, f.salesA, record.id, { ...input, conclusion: "新调研结论", expectedRevision: record.revision });
+  const newer = await uploadAttachment(f.db, config, f.salesA, { targetType: "SURVEY_RECORD", targetId: record.id, attachmentId: attachment.id, expectedCurrentVersionId: attachment.currentVersionId }, { originalname: "需求说明更新.docx", buffer: edited });
+  const reviewRoute = `/api/survey-feasibility/${review.id}`;
+  const details = (await api.request(f.manager, reviewRoute)).body;
+  assert.equal(details.record.conclusion, input.conclusion);
+  assert.equal(details.record.pendingItems, input.pendingItems);
+  assert.equal((await api.request(f.manager, approvalList)).body.items[0].conclusion, input.conclusion);
+  assert.equal(details.canDecide, true);
+  const download = `/api/attachment-snapshots/${details.attachments[0].id}/download`;
+  assert.deepEqual((await api.request(f.manager, download)).body, original);
+  assert.equal((await api.request(f.manager, `/api/attachments/${attachment.id}/download`)).status, 404);
+  assert.equal((await api.request(f.salesOther, reviewRoute)).status, 404);
+  assert.equal((await api.request(f.salesOther, download)).status, 404);
+
+  const decision = { result: "FEASIBLE", reason: "可以评估试点方案。风险：生产网络需隔离；需先取得设备接口文档。" };
+  assert.equal((await api.request(f.generalManager, `${reviewRoute}/decision`, "POST", decision)).status, 403);
+  const invalid = await api.request(f.manager, `${reviewRoute}/decision`, "POST", { ...decision, result: "CONDITIONAL" });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, "SURVEY_REVIEW_RESULT_INVALID");
+  assert.equal((await api.request(f.manager, reviewRoute)).body.result, null);
+  assert.equal((await api.request(f.manager, `${reviewRoute}/decision`, "POST", { ...decision, reason: "" })).body.error.code, "SURVEY_REVIEW_INPUT_INVALID");
+  assert.equal((await api.request(f.manager, `${reviewRoute}/decision`, "POST", { ...decision, personDaysHundredths: -1 })).body.error.code, "SURVEY_REVIEW_DAYS_INVALID");
+  const decided = await api.request(f.manager, `${reviewRoute}/decision`, "POST", decision);
+  assert.equal(decided.status, 200);
+  assert.equal(decided.body.result, "FEASIBLE");
+  assert.equal(decided.body.reason, decision.reason);
+  assert.equal(decided.body.personDaysHundredths, null);
+  assert.equal(decided.body.risks, "");
+  assert.equal(decided.body.conditions, "");
+  assert.deepEqual((await api.request(f.manager, approvalList)).body.items, []);
+  assert.equal((await api.request(f.salesA, approvalList)).body.items[0].reviewStatus, "FEASIBLE");
+  const unrelated = addCustomerAndProject(f.db, f.salesA, "其他调研客户");
+  const unrelatedReviewId = seedDemoSurveyReview(f.db, f.salesA, unrelated.customer.id, config);
+  assert.equal((await api.request(f.salesA, quoteSubmit, "POST", { surveyReviewId: unrelatedReviewId })).body.error.code, "QUOTE_SURVEY_REVIEW_INVALID");
+  const sent = await api.request(f.salesA, quoteSubmit, "POST", { surveyReviewId: review.id });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.surveyReview.id, review.id);
+  assert.equal(sent.body.surveyReview.conditionsConfirmed, false);
+  const quoteRoute = `/api/quote-versions/${quote.id}`;
+  for (const actor of [f.admin, f.salesA, f.manager, f.generalManager]) {
+    const quoteView = await api.request(actor, quoteRoute);
+    assert.equal(quoteView.status, 200);
+    assert.equal(quoteView.body.canViewSurveyReview, true);
+    assert.equal((await api.request(actor, reviewRoute)).status, 200);
+  }
+  const vpQuote = await api.request(f.vp, quoteRoute);
+  assert.equal(vpQuote.status, 200);
+  assert.equal(vpQuote.body.canViewSurveyReview, false);
+  assert.equal((await api.request(f.vp, reviewRoute)).status, 404);
+  assert.equal((await api.request(f.vp, download)).status, 404);
+  assert.equal((await api.request(f.salesOther, quoteRoute)).status, 404);
+  assert.equal((await api.request(f.salesOther, reviewRoute)).status, 404);
+  const savedSnapshot = JSON.parse(f.db.prepare("SELECT snapshot_json FROM quote_versions WHERE id = ?").get(quote.id).snapshot_json);
+  assert.equal(Object.hasOwn(savedSnapshot, "canViewSurveyReview"), false);
+  assert.equal((await api.request(f.manager, `${reviewRoute}/decision`, "POST", decision)).status, 409);
+  assert.deepEqual((await api.request(f.manager, "/api/survey-feasibility/pending")).body.items, []);
+  const next = await api.request(f.salesA, route, "POST", { ...payload, expectedRevision: updated.revision, attachmentVersionIds: [newer.currentVersionId] });
+  assert.equal(next.status, 201);
+  assert.equal(next.body.record.conclusion, "新调研结论");
+  const rejected = await api.request(f.manager, `/api/survey-feasibility/${next.body.id}/decision`, "POST", {
+    result: "NOT_FEASIBLE", reason: "当前无法实施，接口不可用"
+  });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.body.result, "NOT_FEASIBLE");
+  const nextQuote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "INFEASIBLE"));
+  assert.equal((await api.request(f.salesA, `/api/quote-versions/${nextQuote.id}/submit`, "POST", { surveyReviewId: next.body.id })).body.error.code, "QUOTE_SURVEY_REVIEW_INVALID");
+  assert.equal((await api.request(f.salesA, route)).body.items.length, 2);
+  assert.deepEqual((await api.request(f.manager, download)).body, original);
+  assert.equal((await api.request(f.salesA, `/api/attachments/${attachment.id}`, "DELETE", { reason: "替换资料", expectedCurrentVersionId: attachment.currentVersionId })).status, 409);
+  assert.equal((await api.request(f.salesA, `/api/attachments/${attachment.id}`, "DELETE", { reason: "替换资料", expectedCurrentVersionId: newer.currentVersionId })).status, 204);
+  assert.equal((await api.request(f.salesA, recordRoute)).body.attachments.items.length, 0);
+  assert.deepEqual((await api.request(f.manager, download)).body, original);
+  assert.deepEqual((await api.request(f.manager, `/api/attachment-snapshots/${next.body.attachments[0].id}/download`)).body, edited);
+});
+
+test("历史有条件可行评审保留原结论，并继续要求确认报价前置条件", async t => {
+  const f = setupBase();
+  t.after(() => f.db.close());
+  const storagePath = fs.mkdtempSync(path.join(os.tmpdir(), "hh-survey-legacy-"));
+  t.after(() => fs.rmSync(storagePath, { recursive: true, force: true }));
+  const config = { storagePath, launchProfile: "CORE" };
+  const { customer, project } = addCustomerAndProject(f.db, f.salesA, "历史评审");
+  const buffer = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph("历史调研资料")] }] }));
+  const record = await createSurveyRecord(f.db, config, f.salesA, { customerId: customer.id, projectId: project.id, surveyedOn: "2026-11-29", conclusion: "历史调研结论" }, [{ originalname: "历史.docx", buffer }]);
+  const review = submitSurveyReview(f.db, f.salesA, record.id, { requestedScope: "历史评审范围", expectedRevision: record.revision,
+    attachmentVersionIds: record.attachments.items.map(item => item.currentVersionId) });
+  f.db.prepare(`UPDATE survey_feasibility_reviews SET result = 'CONDITIONAL', reason = ?, conditions = ?, risks = ?, person_days_hundredths = ?, decided_by = ?, decided_at = ? WHERE id = ?`)
+    .run("历史评审意见", "提供接口文档", "无", 100, f.manager.id, "2026-11-30T10:00:00.000Z", review.id);
+  const api = await startTestApi(f.db, f.admin, [f.salesA, f.manager], config);
+  t.after(() => api.close());
+  const saved = await api.request(f.salesA, `/api/survey-feasibility/${review.id}`);
+  assert.equal(saved.body.result, "CONDITIONAL");
+  assert.equal(saved.body.conditions, "提供接口文档");
+  assert.equal(saved.body.risks, "无");
+  assert.equal(saved.body.personDaysHundredths, 100);
+  const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "LEGACY"));
+  const quoteRoute = `/api/quote-versions/${quote.id}/submit`;
+  assert.equal((await api.request(f.salesA, quoteRoute, "POST", { surveyReviewId: review.id })).body.error.code, "QUOTE_SURVEY_CONDITIONS_REQUIRED");
+  const sent = await api.request(f.salesA, quoteRoute, "POST", { surveyReviewId: review.id, surveyConditionsConfirmed: true });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.surveyReview.conditionsConfirmed, true);
+});

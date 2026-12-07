@@ -21,7 +21,8 @@ import {
   updateSigningNotes
 } from "../server/contract-service.js";
 import { publishContractTemplate, uploadContractTemplate } from "../server/contract-template-service.js";
-import { createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { sha256 } from "../server/security.js";
 import { syntheticProductionTemplateBuffer } from "./contract-template-fixture.js";
 import { addCustomerAndProject, completeResetLogin, sampleQuoteInput, setupBase } from "./test-utils.js";
@@ -37,7 +38,7 @@ async function fixture() {
   const storagePath = fs.mkdtempSync(path.join(os.tmpdir(), "hh-contract-life-"));
   const { customer, project } = addCustomerAndProject(base.db, base.salesA, "合同闭环");
   const quote = createQuote(base.db, base.salesA, sampleQuoteInput(customer.id, project.id, "CONTRACT-LIFE"));
-  submitQuote(base.db, base.salesA, quote.id);
+  submitDemoQuote(base.db, base.salesA, quote.id);
   decideQuote(base.db, base.manager, quote.id, { decision: "APPROVED", comment: "虚构一级审批通过" });
   decideQuote(base.db, base.generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部审批通过" });
   decideQuote(base.db, base.vp, quote.id, { decision: "APPROVED", comment: "虚构终审通过" });

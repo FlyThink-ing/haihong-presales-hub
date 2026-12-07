@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { audit } from "./audit.js";
 import { nowIso } from "./database.js";
-import { AppError, assert, ROLES } from "./domain.js";
+import { AppError, assert, PROJECT_STAGES, ROLES } from "./domain.js";
+import { updateCustomer } from "./customer-service.js";
 import { canReadCustomer, customerReadScope, requireCustomerAccess } from "./permissions.js";
 import { createReminder } from "./reminder-service.js";
 import { validCalendarDay } from "./historical-followup-parser.js";
@@ -64,12 +65,12 @@ export function updateContact(db, actor, contactId, input) {
 }
 
 function projectView(row) {
-  return { id: row.id, customerId: row.customer_id, name: row.name, summary: row.summary, active: Boolean(row.is_active), createdAt: row.created_at };
+  return { id: row.id, customerId: row.customer_id, name: row.name, summary: row.summary, stage: row.stage ?? null, active: Boolean(row.is_active), createdAt: row.created_at };
 }
 
-export function listProjects(db, actor, customerId = null) {
+export function listProjects(db, actor, customerId = null, { companyDirectory = false } = {}) {
   if (customerId) {
-    requireCustomerAccess(db, actor, customerId);
+    requireCustomerAccess(db, actor, customerId, { companyDirectory });
     return db.prepare(`SELECT * FROM projects WHERE customer_id = ? ORDER BY created_at DESC`).all(customerId).map(projectView);
   }
   if (actor.role === ROLES.VP) return [];
@@ -80,13 +81,42 @@ export function listProjects(db, actor, customerId = null) {
 
 export function createProject(db, actor, customerId, input) {
   requireCustomerWrite(db, actor, customerId);
-  assert(input?.name?.trim(), 400, "PROJECT_NAME_REQUIRED", "项目名称不能为空");
+  const name = String(input?.name || "").trim();
+  const stage = input?.stage ?? "初期接洽";
+  assert(name && name.length <= 200, 400, "PROJECT_NAME_REQUIRED", "项目名称不能为空且不超过 200 个字");
+  assert(PROJECT_STAGES.includes(stage), 400, "PROJECT_STAGE_INVALID", "请选择有效的项目阶段");
+  if (stage === "合同签订完成") assert(input.confirmedSigned === true, 400, "PROJECT_SIGNING_CONFIRMATION_REQUIRED", "请确认该项目已实际签约，内部审批通过不等于签约");
   const id = randomUUID();
   const timestamp = nowIso();
-  db.prepare(`INSERT INTO projects (id, customer_id, name, summary, created_at) VALUES (?, ?, ?, ?, ?)`)
-    .run(id, customerId, input.name.trim(), input.summary || null, timestamp);
-  audit(db, { actorId: actor.id, action: "PROJECT_CREATED", entityType: "PROJECT", entityId: id, summary: { customerId } });
+  db.transaction(() => {
+    db.prepare(`INSERT INTO projects (id, customer_id, name, summary, stage, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(id, customerId, name, input.summary || null, stage, timestamp);
+    if (stage === "合同签订完成") updateCustomer(db, actor, customerId, { relationshipStatus: "DEAL" });
+    audit(db, { actorId: actor.id, action: "PROJECT_CREATED", entityType: "PROJECT", entityId: id, summary: { customerId, stage } });
+  })();
   return projectView(db.prepare(`SELECT * FROM projects WHERE id = ?`).get(id));
+}
+
+export function updateProject(db, actor, projectId, input = {}) {
+  return db.transaction(() => {
+    const current = db.prepare("SELECT * FROM projects WHERE id = ?").get(projectId);
+    assert(current, 404, "PROJECT_NOT_FOUND", "项目不存在或当前账号无权访问");
+    requireCustomerWrite(db, actor, current.customer_id);
+    if (Object.hasOwn(input, "expectedStage")) assert(input.expectedStage === current.stage, 409, "PROJECT_CHANGED", "项目阶段已变化，请刷新后重试");
+    const name = String(input.name ?? current.name).trim();
+    const stage = Object.hasOwn(input, "stage") ? input.stage : current.stage;
+    const summary = Object.hasOwn(input, "summary") ? String(input.summary || "").trim() || null : current.summary;
+    assert(name && name.length <= 200, 400, "PROJECT_NAME_REQUIRED", "项目名称不能为空且不超过 200 个字");
+    assert(stage === null || PROJECT_STAGES.includes(stage), 400, "PROJECT_STAGE_INVALID", "请选择有效的项目阶段");
+    if (stage === "合同签订完成" && stage !== current.stage) assert(input.confirmedSigned === true, 400, "PROJECT_SIGNING_CONFIRMATION_REQUIRED", "请确认该项目已实际签约，内部审批通过不等于签约");
+    if (name === current.name && summary === current.summary && stage === current.stage) return projectView(current);
+    db.prepare("UPDATE projects SET name = ?, summary = ?, stage = ? WHERE id = ?").run(name, summary, stage, projectId);
+    db.prepare("UPDATE customers SET updated_at = ? WHERE id = ?").run(nowIso(), current.customer_id);
+    if (stage === "合同签订完成" && stage !== current.stage) updateCustomer(db, actor, current.customer_id, { relationshipStatus: "DEAL" });
+    audit(db, { actorId: actor.id, action: "PROJECT_UPDATED", entityType: "PROJECT", entityId: projectId,
+      summary: { customerId: current.customer_id, before: { name: current.name, summary: current.summary, stage: current.stage }, after: { name, summary, stage } } });
+    return projectView(db.prepare("SELECT * FROM projects WHERE id = ?").get(projectId));
+  })();
 }
 
 function followupSummary(row) {
@@ -98,6 +128,8 @@ function followupSummary(row) {
     occurredPrecision: row.occurred_precision,
     content: row.content,
     nextAction: row.next_action,
+    project: row.project_id ? { id: row.project_id, name: row.project_name } : null,
+    followupScope: row.followup_scope || null,
     recordedBy: { id: row.recorded_by, displayName: row.recorder_name }
   };
 }
@@ -106,7 +138,6 @@ function followupView(row) {
   return {
     ...followupSummary(row),
     customerId: row.customer_id,
-    project: row.project_id ? { id: row.project_id, name: row.project_name } : null,
     contact: row.contact_id ? { id: row.contact_id, name: row.contact_name } : null,
     historical: Boolean(row.is_historical),
     source: row.source_sha256 ? { sourceSha256: row.source_sha256, sheetName: row.sheet_name, cellReference: row.cell_reference, paragraphNumber: row.paragraph_number, rawDate: row.raw_date, rawMethod: row.raw_method, rawText: row.raw_text, batchId: row.import_job_id, operatedBy: row.operated_by, importedAt: row.imported_at } : null,
@@ -151,7 +182,7 @@ export function summarizeFollowups(db, actor, query) {
   assert(Number.isSafeInteger(requestedPage) && requestedPage > 0, 400, "FOLLOWUP_PAGE_INVALID", "页码无效");
 
   const scope = customerReadScope(actor);
-  const conditions = [scope.condition, `${FOLLOWUP_DATE} BETWEEN @from AND @to`];
+  const conditions = [scope.condition, "customers.deleted_at IS NULL", `${FOLLOWUP_DATE} BETWEEN @from AND @to`];
   const params = { ...scope.params, from, to };
   if (customer.trim()) {
     conditions.push("(instr(lower(customers.full_name), lower(@customer)) > 0 OR instr(lower(customers.short_name), lower(@customer)) > 0)");
@@ -169,6 +200,7 @@ export function summarizeFollowups(db, actor, query) {
     FROM followups f
     JOIN customers ON customers.id = f.customer_id
     JOIN users AS recorder ON recorder.id = f.recorded_by
+    LEFT JOIN projects p ON p.id = f.project_id
     WHERE ${conditions.join(" AND ")}
   `;
   return db.transaction(() => {
@@ -176,13 +208,15 @@ export function summarizeFollowups(db, actor, query) {
     const totalPages = Math.max(1, Math.ceil(counts.recordCount / FOLLOWUP_PAGE_SIZE));
     const page = Math.min(requestedPage, totalPages);
     const rows = db.prepare(`
-      SELECT f.id, ${FOLLOWUP_DATE} AS occurred_on, f.method, f.content, f.customer_id, customers.full_name, recorder.display_name
+      SELECT f.id, ${FOLLOWUP_DATE} AS occurred_on, f.method, f.content, f.customer_id, f.project_id, f.followup_scope, p.name AS project_name, customers.full_name, recorder.display_name
       ${selection} ORDER BY ${FOLLOWUP_ORDER} LIMIT @limit OFFSET @offset
     `).all({ ...params, limit: FOLLOWUP_PAGE_SIZE, offset: (page - 1) * FOLLOWUP_PAGE_SIZE });
     return {
       items: rows.map(row => ({
         id: row.id, occurredOn: row.occurred_on, method: row.method, content: row.content,
         customer: { id: row.customer_id, name: row.full_name },
+        project: row.project_id ? { id: row.project_id, name: row.project_name } : null,
+        followupScope: row.followup_scope || null,
         recordedBy: { displayName: row.display_name }
       })),
       ...counts,
@@ -197,6 +231,16 @@ function validateLinks(db, customerId, input) {
   if (input.contactId) assert(db.prepare(`SELECT 1 FROM contacts WHERE id = ? AND customer_id = ?`).get(input.contactId, customerId), 400, "FOLLOWUP_CONTACT_INVALID", "跟进联系人与客户不匹配");
 }
 
+function validateFollowupScope(scope, projectId) {
+  assert(scope === null || scope === undefined || scope === "PROJECT" || scope === "CUSTOMER", 400, "FOLLOWUP_SCOPE_INVALID", "请选择具体项目或客户整体沟通");
+  if (scope === "PROJECT") assert(typeof projectId === "string" && projectId.trim(), 400, "FOLLOWUP_PROJECT_REQUIRED", "请选择具体项目");
+  if (scope === "CUSTOMER") assert(!projectId, 400, "FOLLOWUP_SCOPE_INVALID", "客户整体沟通不能同时关联项目");
+}
+
+function requireActiveFollowupProject(db, customerId, projectId) {
+  assert(db.prepare("SELECT 1 FROM projects WHERE id = ? AND customer_id = ? AND is_active = 1").get(projectId, customerId), 400, "FOLLOWUP_PROJECT_INVALID", "跟进项目与客户不匹配或已停用");
+}
+
 export function createFollowup(db, actor, customerId, input, { basic = false } = {}) {
   const customer = requireCustomerWrite(db, actor, customerId);
   const { method, occurredAt, content } = input || {};
@@ -209,20 +253,23 @@ export function createFollowup(db, actor, customerId, input, { basic = false } =
   assert(validTime, 400, "FOLLOWUP_TIME_INVALID", "请填写有效的沟通日期");
   const storedDate = dayPrecision ? occurredAt : new Date(timestamp).toISOString();
   assert(typeof content === "string" && content.trim(), 400, "FOLLOWUP_CONTENT_REQUIRED", "请填写沟通要点");
-  const activity = basic ? {} : input;
+  const activity = basic ? (input?.followupScope == null ? {} : { followupScope: input.followupScope, projectId: input.projectId }) : input;
+  const followupScope = activity.followupScope ?? null;
+  validateFollowupScope(followupScope, activity.projectId);
   const nextAction = typeof activity.nextAction === "string" ? activity.nextAction.trim() : "";
   assert(basic || nextAction, 400, "FOLLOWUP_NEXT_ACTION_REQUIRED", "下一步行动不能为空");
-  validateLinks(db, customerId, activity);
   const id = randomUUID();
   const createdAt = nowIso();
   let reminder = null;
   db.transaction(() => {
+    validateLinks(db, customerId, activity);
+    if (followupScope === "PROJECT") requireActiveFollowupProject(db, customerId, activity.projectId);
     db.prepare(`
-      INSERT INTO followups (id, customer_id, project_id, contact_id, method, occurred_at, occurred_precision, participants_json, content, customer_feedback, next_action, recorded_by, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, customerId, activity.projectId || null, activity.contactId || null, method, storedDate, dayPrecision ? "DAY" : "DATETIME",
+      INSERT INTO followups (id, customer_id, project_id, followup_scope, contact_id, method, occurred_at, occurred_precision, participants_json, content, customer_feedback, next_action, recorded_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, customerId, activity.projectId || null, followupScope, activity.contactId || null, method, storedDate, dayPrecision ? "DAY" : "DATETIME",
       JSON.stringify(activity.participants || []), content.trim(), activity.customerFeedback || null, nextAction, actor.id, createdAt, createdAt);
-    audit(db, { actorId: actor.id, action: "FOLLOWUP_CREATED", entityType: "FOLLOWUP", entityId: id, summary: { customerId, method } });
+    audit(db, { actorId: actor.id, action: "FOLLOWUP_CREATED", entityType: "FOLLOWUP", entityId: id, summary: { customerId, method, ...(followupScope ? { followupScope, projectId: activity.projectId || null } : {}) } });
     if (activity.nextReminder) {
       reminder = createReminder(db, actor, {
         customerId,
@@ -259,6 +306,7 @@ export function updateFollowup(db, actor, followupId, input) {
   assert(input?.changeReason?.trim(), 400, "FOLLOWUP_CHANGE_REASON_REQUIRED", "修改历史跟进必须填写纠正原因");
   const merged = {
     projectId: input.projectId === undefined ? current.project_id : input.projectId,
+    followupScope: input.followupScope === undefined ? (input.projectId === undefined || (input.projectId || null) === current.project_id ? current.followup_scope : input.projectId ? "PROJECT" : null) : input.followupScope,
     contactId: input.contactId === undefined ? current.contact_id : input.contactId,
     method: input.method ?? current.method,
     occurredAt: input.occurredAt ?? current.occurred_at,
@@ -271,15 +319,17 @@ export function updateFollowup(db, actor, followupId, input) {
   assert(input.occurredPrecision === undefined || input.occurredPrecision === current.occurred_precision, 400, "FOLLOWUP_PRECISION_LOCKED", "纠正记录不能把日精度变成推测的拜访时刻");
   assert(current.occurred_precision === "DAY" ? validCalendarDay(merged.occurredAt) : merged.occurredAt && !Number.isNaN(Date.parse(merged.occurredAt)), 400, "FOLLOWUP_TIME_INVALID", "跟进日期/时间无效，历史日精度只能填写年月日");
   assert(merged.content?.trim() && (current.is_historical || !current.next_action.trim() || merged.nextAction?.trim()), 400, "FOLLOWUP_FIELD_REQUIRED", "沟通内容和下一步行动不能为空");
+  validateFollowupScope(merged.followupScope, merged.projectId);
   validateLinks(db, current.customer_id, merged);
+  if (merged.followupScope === "PROJECT" && merged.projectId !== current.project_id) requireActiveFollowupProject(db, current.customer_id, merged.projectId);
   const timestamp = nowIso();
   db.transaction(() => {
     db.prepare(`INSERT INTO followup_revisions (id, followup_id, before_json, changed_by, reason, changed_at) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(randomUUID(), followupId, JSON.stringify(current), actor.id, input.changeReason.trim(), timestamp);
     db.prepare(`
-      UPDATE followups SET project_id = ?, contact_id = ?, method = ?, occurred_at = ?, participants_json = ?, content = ?, customer_feedback = ?, next_action = ?, updated_at = ?
+      UPDATE followups SET project_id = ?, followup_scope = ?, contact_id = ?, method = ?, occurred_at = ?, participants_json = ?, content = ?, customer_feedback = ?, next_action = ?, updated_at = ?
       WHERE id = ?
-    `).run(merged.projectId || null, merged.contactId || null, merged.method, current.occurred_precision === "DAY" ? merged.occurredAt : new Date(merged.occurredAt).toISOString(), JSON.stringify(merged.participants), merged.content.trim(), merged.customerFeedback || null, (merged.nextAction || "").trim(), timestamp, followupId);
+    `).run(merged.projectId || null, merged.followupScope || null, merged.contactId || null, merged.method, current.occurred_precision === "DAY" ? merged.occurredAt : new Date(merged.occurredAt).toISOString(), JSON.stringify(merged.participants), merged.content.trim(), merged.customerFeedback || null, (merged.nextAction || "").trim(), timestamp, followupId);
     audit(db, { actorId: actor.id, action: "FOLLOWUP_UPDATED", entityType: "FOLLOWUP", entityId: followupId, summary: { customerId: current.customer_id, reason: input.changeReason.trim() } });
   })();
   return followupView(db.prepare(`${FOLLOWUP_SELECT} WHERE f.id = ?`).get(followupId));

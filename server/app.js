@@ -4,14 +4,15 @@ import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { changeOwnPassword, changeUserManager, createUser, getSession, login, logout, resetUserPassword, setUserActive, updateOwnProfile } from "./auth-service.js";
-import { createCustomer, getCustomer, listCustomers, supplementCustomerRegisteredOn, transferCustomer, updateCustomer, updateCustomerMapPoint } from "./customer-service.js";
-import { createContact, createFollowup, createProject, listContacts, listFollowups, listProjects, summarizeFollowups, updateContact, updateFollowup } from "./customer-activity-service.js";
+import { createCustomer, deleteCustomer, getCustomer, listCustomers, setCustomerStar, supplementCustomerRegisteredOn, transferCustomer, updateCustomer, updateCustomerMapPoint } from "./customer-service.js";
+import { createContact, createFollowup, createProject, listContacts, listFollowups, listProjects, summarizeFollowups, updateContact, updateFollowup, updateProject } from "./customer-activity-service.js";
 import { getCoreCustomerWorkspace, getCustomerWorkspace } from "./customer-workspace-service.js";
 import { createCustomerDictionaryOption, deleteCustomerDictionaryOption, listCustomerDictionaryCandidates, listCustomerDictionaryOptions, updateCustomerDictionaryOption } from "./customer-dictionary-service.js";
 import { archiveContractFile, confirmSignedContractCustomerStatus, createContractDraft, generateContractDocument, getContract, getContractFileDownload, listContracts, preflightContract, updateContractDraft, updateSigningNotes, voidContract } from "./contract-service.js";
+import { decideUploadedContract, getUploadedContract, getUploadedContractFile, listContractApprovedQuotes, listUploadedContracts, setUploadedContractProject, submitUploadedContract, uploadContractVersion } from "./uploaded-contract-service.js";
 import { getContractTemplateDownload, listContractTemplates, publishContractTemplate, uploadContractTemplate } from "./contract-template-service.js";
 import { AppError, CUSTOMER_STATUSES, ROLES } from "./domain.js";
-import { listPendingQuotes, listQuotes, createApprovedQuoteRevision, createQuote, createUploadedQuote, updateUploadedQuote, decideQuote, getQuoteVersion, submitQuote, updateQuoteDraft } from "./quote-service.js";
+import { applyQuotePriceAdjustment, listPendingQuotes, listQuotes, createApprovedQuoteRevision, createQuote, createUploadedQuote, updateUploadedQuote, deleteQuote, decideQuote, getQuoteVersion, submitQuote, updateQuoteDraft } from "./quote-service.js";
 import { actOnReminder, createReminder, listReminderEvents, listReminderRelatedTargets, listReminders } from "./reminder-service.js";
 import { validateMapResource } from "./map-resource.js";
 import { getMapOverview } from "./map-service.js";
@@ -22,6 +23,9 @@ import { confirmWeeklyReportSources, getWeeklyReportPreview, previewWeeklyReport
 import { FILE_LIMITS, getFileForDownload, safeDownloadName } from "./file-service.js";
 import { CUSTOMER_IMPORT_FIELDS, getImportJobWithWorkbook, importCustomerBatch, listImportFailures, listImportJobs, remapCustomerImport, uploadCustomerWorkbook } from "./import-service.js";
 import { completeSurvey, createSurvey, getSurvey, listSurveyRevisions, listSurveys, listSurveyTemplates, updateSurvey } from "./survey-service.js";
+import { createSurveyRecord, getSurveyRecord, listSurveyRecords, SURVEY_RECORD_UPLOAD_LIMITS, updateSurveyRecord } from "./survey-record-service.js";
+import { decideSurveyReview, getSurveyReview, listPendingSurveyReviews, listQuoteSurveyReviews, listSurveyApprovalRecords, listSurveyReviews, submitSurveyReview } from "./survey-feasibility-service.js";
+import { createSurveyWorkbookViewer } from "./survey-workbook-viewer.js";
 import { createSurveyTemplateDraft, getAdminSurveyTemplate, listAdminSurveyTemplates, publishSurveyTemplate, updateSurveyTemplateDraft } from "./survey-template-service.js";
 import { createSopDocument, getSopDocument, listSopDocuments, listSopFilters, listSopVersions, publishSopVersion } from "./sop-service.js";
 import { getBackupStatusStore, safeBackupErrorCode } from "./backup-status-service.js";
@@ -32,14 +36,17 @@ import { getQuoteReview, previewQuoteReviewBoundary, runQuoteReview, runAutomati
 import { preflightQuoteFile, currentQuoteBinding } from "./quote-binding-service.js";
 import { requireMatchingQuoteBinding, requireQuoteBindingReview } from "./quote-binding.js";
 import { requireFixedQuoteFields } from "./quote-fixed-check.js";
+import { createTemplate, editTemplate, getQuoteTemplateDownload, getTemplate, getTemplateDownload, initializeQuoteTemplate, listTemplateEvents, listTemplateMaintainers, listTemplates, requireTemplateMaintainer, setTemplateActive, setTemplateMaintainer, uploadVersion } from "./template-center-service.js";
+import { createTemplateCategory, deleteTemplateCategory, listTemplateCategories, updateTemplateCategory } from "./template-category-service.js";
 
 const webRoot = fileURLToPath(new URL("../web", import.meta.url));
-const standardQuoteTemplatePath = fileURLToPath(new URL("./templates/quote-standard-template.docx", import.meta.url));
 const pdfJsRoot = fileURLToPath(new URL("../node_modules/pdfjs-dist", import.meta.url));
 const COOKIE_NAME = "hh_session";
 const excelUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: FILE_LIMITS.SOURCE_XLSX, files: 1, fields: 4 } });
 const contractUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: FILE_LIMITS.CONTRACT_TEMPLATE_DOCX, files: 1, fields: 20 } });
 const attachmentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_FORMAT_LIMITS.fileBytes, files: 1, fields: 10 } });
+const surveyRecordUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_FORMAT_LIMITS.fileBytes, files: SURVEY_RECORD_UPLOAD_LIMITS.files, fields: 8 } });
+const templateUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_FORMAT_LIMITS.fileBytes, files: 1, fields: 8 } });
 
 function cookies(header = "") {
   return Object.fromEntries(header.split(";").map(part => part.trim()).filter(Boolean).map(part => {
@@ -53,6 +60,10 @@ function customerFilters(source = {}) {
     search: source.search,
     ownerId: source.ownerId,
     status: source.status,
+    relationshipStatus: source.relationshipStatus,
+    projectStage: source.projectStage,
+    starredOnly: source.starredOnly,
+    starredFirst: source.starredFirst,
     source: source.source,
     customerType: source.customerType,
     industry: source.industry,
@@ -79,7 +90,7 @@ function filterOptions(customers) {
     owners: [...owners.values()].sort((a, b) => a.displayName.localeCompare(b.displayName, "zh-CN")),
     sources: unique(customers.map(item => item.source)),
     customerTypes: unique(customers.map(item => item.customerType)),
-    industries: unique(customers.map(item => item.industry)),
+    industries: unique(customers.flatMap(item => item.industries)),
     regions: unique(customers.flatMap(item => [item.province, item.city, item.district]))
   };
 }
@@ -141,9 +152,10 @@ function runtimeView(config) {
   return {
     launchProfile: core ? "CORE" : "FULL",
     dataMode: config.dataMode === "PRODUCTION" ? "PRODUCTION" : "TEST",
+    ...(config.workbookViewer ? { surveyWorkbookSource: true } : {}),
     enabledModules: core
-      ? ["customers", "quotes", "admin"]
-      : ["dashboard", "customers", "map", "surveys", "quotes", "contracts", "sop", "reminders", "imports", "admin"]
+      ? ["customers", "quotes", "survey-records", "contracts", "templates", "admin"]
+      : ["dashboard", "customers", "map", "surveys", "quotes", "survey-records", "templates", "contracts", "sop", "reminders", "imports", "admin"]
   };
 }
 
@@ -151,26 +163,40 @@ function moduleDisabled(moduleName) {
   return (_req, _res, next) => next(new AppError(404, "MODULE_DISABLED", `${moduleName}将在后续阶段开放`));
 }
 
-function requireCoreQuoteTarget(config, targetType) {
-  if (config.launchProfile === "CORE" && targetType !== "QUOTE_VERSION") {
-    throw new AppError(404, "MODULE_DISABLED", "当前首发版本仅开放报价附件");
+function requireCoreAttachmentTarget(config, targetType) {
+  if (config.launchProfile === "CORE" && !["QUOTE_VERSION", "SURVEY_RECORD"].includes(targetType)) {
+    throw new AppError(404, "MODULE_DISABLED", "当前首发版本仅开放报价和调研记录附件");
   }
 }
 
-function requireCoreQuoteAttachment(db, config, attachmentId) {
+function requireCoreAttachment(db, config, attachmentId) {
   if (config.launchProfile !== "CORE") return;
   const row = db.prepare(`SELECT target_type FROM business_attachments WHERE id = ?`).get(attachmentId);
-  if (row?.target_type !== "QUOTE_VERSION") throw new AppError(404, "MODULE_DISABLED", "当前首发版本仅开放报价附件");
+  requireCoreAttachmentTarget(config, row?.target_type);
 }
 
-function requireCoreQuoteSnapshot(db, config, snapshotId) {
+function requireCoreSnapshot(db, config, snapshotId) {
   if (config.launchProfile !== "CORE") return;
   const row = db.prepare(`SELECT snapshot_kind FROM business_attachment_snapshots WHERE id = ?`).get(snapshotId);
-  if (row?.snapshot_kind !== "QUOTE_SUBMISSION") throw new AppError(404, "MODULE_DISABLED", "当前首发版本仅开放报价附件");
+  if (!["QUOTE_SUBMISSION", "SURVEY_FEASIBILITY"].includes(row?.snapshot_kind)) throw new AppError(404, "MODULE_DISABLED", "当前首发版本仅开放报价和调研记录附件");
 }
 
 export function createApp({ db, config, logger = console }) {
+  initializeQuoteTemplate(db, config);
   const app = express();
+  const workbookViewer = createSurveyWorkbookViewer(db, config);
+  const sendBusinessAttachmentPreview = (req, res, file, reference) => {
+    if (file.targetType === "SURVEY_RECORD") {
+      if (req.query.viewer === "office" && file.mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+        if (!workbookViewer) throw new AppError(503, "OFFICE_VIEWER_UNAVAILABLE", "Word 原件查看服务尚未配置");
+        return workbookViewer.open(req, res, file, reference);
+      }
+      if (workbookViewer && req.query.viewer === "workbook" && file.mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
+        return workbookViewer.open(req, res, file, reference);
+      }
+    }
+    return sendAttachmentPreview(res, file);
+  };
   if (config.trustProxy) app.set("trust proxy", config.trustProxy);
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -187,6 +213,7 @@ export function createApp({ db, config, logger = console }) {
 
   app.get("/api/health", (_req, res) => res.json({ ok: true, service: "haihong-presales-hub" }));
   app.get("/api/runtime", (_req, res) => res.json(runtimeView(config)));
+  if (workbookViewer) app.get("/api/survey-workbook-source/:ticket", workbookViewer.source);
   app.post("/api/auth/login", createLoginLimiter(), (req, res, next) => {
     try {
       const result = login(db, { ...req.body, sessionHours: config.sessionHours });
@@ -263,6 +290,39 @@ export function createApp({ db, config, logger = console }) {
   app.patch("/api/users/:id/status", (req, res) => res.json(setUserActive(db, req.user, req.params.id, req.body.active)));
   app.post("/api/users/:id/reset-password", (req, res) => res.json(resetUserPassword(db, req.user, req.params.id, req.body.newPassword)));
   app.post("/api/users/:id/manager", (req, res) => res.json(changeUserManager(db, req.user, req.params.id, req.body)));
+
+  const requireTemplateWriter = (req, _res, next) => {
+    try { requireTemplateMaintainer(db, req.user); next(); } catch (error) { next(error); }
+  };
+  const sendTemplateFile = (res, file) => {
+    res.set("Cache-Control", "private, no-store").attachment(file.downloadName).type(file.mimeType).send(file.buffer);
+  };
+  app.use("/api/template-center", (_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); });
+  app.use("/api/admin/template-categories", (_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); });
+  app.get("/api/template-center/categories", (req, res) => res.json({ items: listTemplateCategories(db, req.user) }));
+  app.get("/api/admin/template-categories", (req, res) => res.json({ items: listTemplateCategories(db, req.user, { includeDisabled: true }) }));
+  app.post("/api/admin/template-categories", (req, res) => res.status(201).json(createTemplateCategory(db, req.user, req.body)));
+  app.patch("/api/admin/template-categories/:id", (req, res) => res.json(updateTemplateCategory(db, req.user, req.params.id, req.body)));
+  app.delete("/api/admin/template-categories/:id", (req, res) => { deleteTemplateCategory(db, req.user, req.params.id); res.status(204).end(); });
+  app.get("/api/template-center/templates", (req, res) => res.json(listTemplates(db, req.user)));
+  app.get("/api/template-center/events", (req, res) => res.json(listTemplateEvents(db, req.user, req.query)));
+  app.get("/api/template-center/maintainers", (req, res) => res.json({ items: listTemplateMaintainers(db, req.user) }));
+  app.put("/api/template-center/maintainers/:id", (req, res) => res.json(setTemplateMaintainer(db, req.user, req.params.id, req.body.assigned)));
+  app.post("/api/template-center/templates", requireTemplateWriter, templateUpload.single("file"), async (req, res) => res.status(201).json(await createTemplate(db, config, req.user, req.body, req.file)));
+  app.get("/api/template-center/templates/:id", (req, res) => res.json(getTemplate(db, req.user, req.params.id)));
+  app.patch("/api/template-center/templates/:id", (req, res) => res.json(editTemplate(db, req.user, req.params.id, req.body)));
+  app.patch("/api/template-center/templates/:id/status", (req, res) => res.json(setTemplateActive(db, req.user, req.params.id, req.body.active)));
+  app.post("/api/template-center/templates/:id/versions", requireTemplateWriter, templateUpload.single("file"), async (req, res) => res.status(201).json(await uploadVersion(db, config, req.user, req.params.id, req.body, req.file)));
+  const retiredTemplateDraft = (req, _res, next) => {
+    try {
+      requireTemplateMaintainer(db, req.user);
+      next(new AppError(409, "TEMPLATE_DRAFT_RETIRED", "模板现已改为上传后直接发布，请刷新页面；历史未发布文件可在详情中取回"));
+    } catch (error) { next(error); }
+  };
+  app.patch("/api/template-center/templates/:id/versions/:versionId", retiredTemplateDraft);
+  app.post("/api/template-center/templates/:id/versions/:versionId/publish", retiredTemplateDraft);
+  app.get("/api/template-center/templates/:id/download", (req, res) => sendTemplateFile(res, getTemplateDownload(db, config, req.user, req.params.id)));
+  app.get("/api/template-center/templates/:id/versions/:versionId/download", (req, res) => sendTemplateFile(res, getTemplateDownload(db, config, req.user, req.params.id, req.params.versionId)));
   app.get("/api/users/:id/manager-history", (req, res, next) => {
     if (req.user.role !== ROLES.ADMIN) return next(new AppError(403, "USER_ADMIN_FORBIDDEN", "仅管理员可以查看负责人变更历史"));
     const items = db.prepare(`
@@ -278,6 +338,7 @@ export function createApp({ db, config, logger = console }) {
 
   app.get("/api/dashboard", (req, res) => {
     const customers = listCustomers(db, req.user);
+    const projects = listProjects(db, req.user).filter(project => project.active);
     const reminders = listReminders(db, req.user, { view: "mine", includeCompleted: false });
     const now = Date.now();
     const sevenDays = now + 7 * 24 * 60 * 60 * 1000;
@@ -291,6 +352,7 @@ export function createApp({ db, config, logger = console }) {
     res.json({
       customerCount: customers.length,
       customerStatusCounts: Object.fromEntries(customers.map(customer => customer.status).filter((value, index, all) => all.indexOf(value) === index).map(status => [status, customers.filter(customer => customer.status === status).length])),
+      projectStageCounts: Object.fromEntries([...CUSTOMER_STATUSES, "UNCONFIRMED"].map(stage => [stage, projects.filter(project => (project.stage || "UNCONFIRMED") === stage).length])),
       reminderSummary: {
         pendingConfirmation: confirmations.length,
         confirmationItems: confirmations.slice(0, 5),
@@ -319,7 +381,9 @@ export function createApp({ db, config, logger = console }) {
     const filters = customerFilters(req.query);
     const stageScope = listCustomers(db, req.user, { ...filters, status: undefined }, directory);
     const statusCounts = Object.fromEntries(CUSTOMER_STATUSES.map(status => [status, stageScope.filter(customer => customer.status === status).length]));
-    res.json({ items: listCustomers(db, req.user, filters, directory), filterOptions: filterOptions(scope), statusCounts });
+    const relationScope = listCustomers(db, req.user, { ...filters, relationshipStatus: undefined }, directory);
+    const relationshipCounts = Object.fromEntries(["POTENTIAL", "DEAL"].map(status => [status, relationScope.filter(customer => customer.relationshipStatus === status).length]));
+    res.json({ items: listCustomers(db, req.user, filters, directory), filterOptions: filterOptions(scope), statusCounts, relationshipCounts });
   });
   app.get("/api/customer-dictionaries", (req, res) => res.json({ items: listCustomerDictionaryOptions(db, req.user, { includeDisabled: req.query.includeDisabled === "true" }) }));
   app.get("/api/customer-dictionaries/candidates", (req, res) => res.json({ items: listCustomerDictionaryCandidates(db, req.user) }));
@@ -329,9 +393,11 @@ export function createApp({ db, config, logger = console }) {
   app.post("/api/customers", (req, res) => res.status(201).json(createCustomer(db, req.user, req.body, { requireCompleteManual: true })));
   app.get("/api/customers/followup-summary", (req, res) => res.set("Cache-Control", "private, no-store").json(summarizeFollowups(db, req.user, req.query)));
   app.get("/api/customers/:id", (req, res) => res.json(getCustomer(db, req.user, req.params.id, { companyDirectory: true })));
+  app.put("/api/customers/:id/star", (req, res) => res.json(setCustomerStar(db, req.user, req.params.id, req.body)));
   app.get("/api/customers/:id/core-workspace", (req, res) => res.json(getCoreCustomerWorkspace(db, req.user, req.params.id)));
   app.get("/api/customers/:id/workspace", (req, res) => res.json(getCustomerWorkspace(db, req.user, req.params.id)));
   app.patch("/api/customers/:id", (req, res) => res.json(updateCustomer(db, req.user, req.params.id, req.body)));
+  app.delete("/api/customers/:id", (req, res) => { deleteCustomer(db, req.user, req.params.id); res.status(204).end(); });
   app.patch("/api/customers/:id/map-point", (req, res) => res.json(updateCustomerMapPoint(db, config.storagePath, req.user, req.params.id, req.body)));
   app.patch("/api/customers/:id/registered-on", (req, res) => res.json(supplementCustomerRegisteredOn(db, req.user, req.params.id, req.body)));
   app.post("/api/customers/:id/transfer", (req, res) => res.json(transferCustomer(db, req.user, req.params.id, req.body)));
@@ -340,6 +406,7 @@ export function createApp({ db, config, logger = console }) {
   app.patch("/api/contacts/:id", (req, res) => res.json(updateContact(db, req.user, req.params.id, req.body)));
   app.get("/api/customers/:id/projects", (req, res) => res.json({ items: listProjects(db, req.user, req.params.id) }));
   app.post("/api/customers/:id/projects", (req, res) => res.status(201).json(createProject(db, req.user, req.params.id, req.body)));
+  app.patch("/api/projects/:id", (req, res) => res.json(updateProject(db, req.user, req.params.id, req.body)));
   app.get("/api/projects", (req, res) => res.json({ items: listProjects(db, req.user, req.query.customerId || null) }));
   app.get("/api/customers/:id/followups", (req, res) => res.json({ items: listFollowups(db, req.user, req.params.id, { basic: config.launchProfile === "CORE" }) }));
   app.post("/api/customers/:id/followups/export-docx", async (req, res) => res.status(201).json(await exportCustomerFollowupsDocx(db, config, req.user, req.params.id)));
@@ -347,16 +414,16 @@ export function createApp({ db, config, logger = console }) {
   app.patch("/api/followups/:id", (req, res) => res.json(updateFollowup(db, req.user, req.params.id, req.body)));
 
   app.get("/api/attachments", (req, res) => {
-    requireCoreQuoteTarget(config, String(req.query.targetType || ""));
+    requireCoreAttachmentTarget(config, String(req.query.targetType || ""));
     res.json(listAttachments(db, req.user, { targetType: String(req.query.targetType || ""), targetId: String(req.query.targetId || ""), targetKey: String(req.query.targetKey || "") }));
   });
   app.get("/api/surveys/:id/attachments", (req, res) => res.json(listSurveyAttachments(db, req.user, req.params.id)));
   app.get("/api/attachment-snapshots", (req, res) => {
-    if (config.launchProfile === "CORE" && String(req.query.snapshotKind || "") !== "QUOTE_SUBMISSION") throw new AppError(404, "MODULE_DISABLED", "当前首发版本仅开放报价附件");
+    if (config.launchProfile === "CORE" && !["QUOTE_SUBMISSION", "SURVEY_FEASIBILITY"].includes(String(req.query.snapshotKind || ""))) throw new AppError(404, "MODULE_DISABLED", "当前首发版本仅开放报价和调研记录附件");
     res.json({ items: listAttachmentSnapshot(db, req.user, String(req.query.snapshotKind || ""), String(req.query.snapshotOwnerId || "")) });
   });
   app.post("/api/attachments/upload", attachmentUpload.single("file"), async (req, res) => {
-    requireCoreQuoteTarget(config, String(req.body.targetType || ""));
+    requireCoreAttachmentTarget(config, String(req.body.targetType || ""));
     res.status(201).json(await uploadAttachment(db, config, req.user, req.body, req.file));
   });
   app.post("/api/quote-attachments/preview", attachmentUpload.single("file"), async (req, res) => {
@@ -366,30 +433,48 @@ export function createApp({ db, config, logger = console }) {
     res.set("Cache-Control", "private, no-store").json({ html: preview.buffer.toString("utf8") });
   });
   app.delete("/api/attachments/:id", (req, res) => {
-    requireCoreQuoteAttachment(db, config, req.params.id);
+    requireCoreAttachment(db, config, req.params.id);
     deleteAttachment(db, req.user, req.params.id, req.body);
     res.status(204).end();
   });
   app.get("/api/attachments/:id/download", (req, res) => {
-    requireCoreQuoteAttachment(db, config, req.params.id);
+    requireCoreAttachment(db, config, req.params.id);
     const file = getAttachmentDownload(db, config, req.user, req.params.id, req.query.versionId ? String(req.query.versionId) : null);
     res.set("Cache-Control", "private, no-store").attachment(file.downloadName).type(file.mimeType).send(file.buffer);
   });
   app.get("/api/attachments/:id/preview", async (req, res) => {
-    requireCoreQuoteAttachment(db, config, req.params.id);
+    requireCoreAttachment(db, config, req.params.id);
     const file = getAttachmentPreview(db, config, req.user, req.params.id, req.query.versionId ? String(req.query.versionId) : null);
-    await sendAttachmentPreview(res, file);
+    await sendBusinessAttachmentPreview(req, res, file, { id: req.params.id, snapshot: false });
   });
   app.get("/api/attachment-snapshots/:id/download", (req, res) => {
-    requireCoreQuoteSnapshot(db, config, req.params.id);
+    requireCoreSnapshot(db, config, req.params.id);
     const file = getAttachmentSnapshotDownload(db, config, req.user, req.params.id);
     res.set("Cache-Control", "private, no-store").attachment(file.downloadName).type(file.mimeType).send(file.buffer);
   });
   app.get("/api/attachment-snapshots/:id/preview", async (req, res) => {
-    requireCoreQuoteSnapshot(db, config, req.params.id);
+    requireCoreSnapshot(db, config, req.params.id);
     const file = getAttachmentSnapshotPreview(db, config, req.user, req.params.id);
-    await sendAttachmentPreview(res, file);
+    await sendBusinessAttachmentPreview(req, res, file, { id: req.params.id, snapshot: true });
   });
+
+  app.get("/api/survey-records", (req, res) => {
+    const { customerId, query, from, to } = req.query;
+    const filters = { customerId: String(customerId || ""), query: String(query || ""), from: String(from || ""), to: String(to || "") };
+    const list = req.query.approvalList === "1" ? listSurveyApprovalRecords : listSurveyRecords;
+    res.json({ items: list(db, req.user, filters) });
+  });
+  app.post("/api/survey-records", surveyRecordUpload.array("files", SURVEY_RECORD_UPLOAD_LIMITS.files), async (req, res) => {
+    res.status(201).json(await createSurveyRecord(db, config, req.user, req.body || {}, req.files));
+  });
+  app.get("/api/survey-records/:id", (req, res) => res.json(getSurveyRecord(db, req.user, req.params.id)));
+  app.patch("/api/survey-records/:id", (req, res) => res.json(updateSurveyRecord(db, req.user, req.params.id, req.body || {})));
+  app.get("/api/survey-records/:id/reviews", (req, res) => res.json({ items: listSurveyReviews(db, req.user, req.params.id) }));
+  app.post("/api/survey-records/:id/reviews", (req, res) => res.status(201).json(submitSurveyReview(db, req.user, req.params.id, req.body || {})));
+  app.get("/api/survey-feasibility/pending", (req, res) => res.json({ items: listPendingSurveyReviews(db, req.user) }));
+  app.get("/api/customers/:id/quote-survey-reviews", (req, res) => res.json({ items: listQuoteSurveyReviews(db, req.user, req.params.id, String(req.query.projectId || "")) }));
+  app.get("/api/survey-feasibility/:id", (req, res) => res.json(getSurveyReview(db, req.user, req.params.id)));
+  app.post("/api/survey-feasibility/:id/decision", (req, res) => res.json(decideSurveyReview(db, req.user, req.params.id, req.body || {})));
 
   app.get("/api/survey-templates", (_req, res) => res.json({ items: listSurveyTemplates(db) }));
   app.get("/api/admin/survey-templates", (req, res) => res.json({ items: listAdminSurveyTemplates(db, req.user) }));
@@ -449,7 +534,7 @@ export function createApp({ db, config, logger = console }) {
         JOIN users u ON u.id = c.owner_id
         JOIN quotes q ON q.customer_id = c.id
         JOIN quote_versions qv ON qv.quote_id = q.id
-        WHERE (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP')) AND u.is_active = 1
+        WHERE c.deleted_at IS NULL AND q.deleted_at IS NULL AND (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP')) AND u.is_active = 1
         ORDER BY c.full_name
       `).all();
     } else {
@@ -469,18 +554,8 @@ export function createApp({ db, config, logger = console }) {
     res.type(path.extname(resource.assetFile)).send(resource.assetBuffer);
   });
 
-  app.get("/api/quote-template/download", (_req, res, next) => {
-    const templatePath = config.quoteStandardTemplatePath || standardQuoteTemplatePath;
-    res.download(templatePath, "软件报价单标准模板.docx", {
-      headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Cache-Control": "private, no-store" }
-    }, error => {
-      if (!error || res.headersSent) return;
-      if (["ENOENT", "EACCES", "EPERM"].includes(error.code) || error.status === 404) {
-        return next(new AppError(503, "QUOTE_TEMPLATE_UNAVAILABLE", "标准报价模板不可用，请联系管理员安装公司模板"));
-      }
-      next(error);
-    });
-  });
+  // Keep old bookmarks working while applying the same current-version checks and audit.
+  app.get("/api/quote-template/download", (req, res) => sendTemplateFile(res, getQuoteTemplateDownload(db, config, req.user)));
   app.post("/api/quotes", (req, res) => res.status(201).json(createQuote(db, req.user, { ...req.body, quoteNumber: undefined })));
   app.post("/api/uploaded-quotes/preflight", attachmentUpload.single("file"), async (req, res) => res.set("Cache-Control", "private, no-store").json(await preflightQuoteFile(db, req.user, req.body, req.file)));
   app.post("/api/uploaded-quotes", (req, res) => res.status(201).json(createUploadedQuote(db, req.user, req.body)));
@@ -490,6 +565,7 @@ export function createApp({ db, config, logger = console }) {
     res.json(updateUploadedQuote(db, req.user, req.params.id, req.body));
   });
   app.get("/api/quotes", (req, res) => res.json({ items: listQuotes(db, req.user) }));
+  app.delete("/api/quotes/:id", (req, res) => { deleteQuote(db, req.user, req.params.id); res.status(204).end(); });
   app.get("/api/quote-versions/:id", (req, res) => res.json(getQuoteVersion(db, req.user, req.params.id)));
   app.get("/api/quote-versions/:id/binding-check", async (req, res) => res.set("Cache-Control", "private, no-store").json({ binding: await currentQuoteBinding(db, config, req.user, req.params.id) }));
   app.post("/api/quote-versions/:id/binding-check", async (req, res) => res.set("Cache-Control", "private, no-store").json({ binding: await currentQuoteBinding(db, config, req.user, req.params.id, req.body.amountCents) }));
@@ -512,9 +588,27 @@ export function createApp({ db, config, logger = console }) {
   });
   app.post("/api/quote-versions/:id/decision", (req, res) => res.json(decideQuote(db, req.user, req.params.id, req.body)));
   app.post("/api/quote-versions/:id/revise", (req, res) => res.status(201).json(createApprovedQuoteRevision(db, req.user, req.params.id, req.body)));
+  app.post(["/api/quote-versions/:id/price-adjustment", "/api/quote-versions/:id/discount"], attachmentUpload.single("file"), async (req, res) => {
+    res.status(201).json(await applyQuotePriceAdjustment(db, config, req.user, req.params.id, req.body, req.file));
+  });
   app.post("/api/quote-versions/:id/export-docx", () => { throw new AppError(404, "QUOTE_EXPORT_DISABLED", "报价单导出 Word 已关闭"); });
   app.post("/api/quote-versions/:id/preview-docx", () => { throw new AppError(404, "QUOTE_PREVIEW_DISABLED", "未审批预览导出已关闭"); });
   app.get("/api/quotes/pending/mine", (req, res) => res.json({ items: listPendingQuotes(db, req.user) }));
+
+  app.get("/api/uploaded-contracts", (req, res) => res.json({ items: listUploadedContracts(db, req.user, req.query.customerId || null) }));
+  app.post("/api/uploaded-contracts", contractUpload.single("file"), async (req, res) => res.status(201).json(await uploadContractVersion(db, config, req.user, req.body, req.file)));
+  app.get("/api/uploaded-contracts/:id", (req, res) => res.json(getUploadedContract(db, req.user, req.params.id)));
+  app.patch("/api/uploaded-contracts/:id/project", (req, res) => res.json(setUploadedContractProject(db, req.user, req.params.id, req.body || {})));
+  app.post("/api/uploaded-contracts/:id/versions", contractUpload.single("file"), async (req, res) => res.status(201).json(await uploadContractVersion(db, config, req.user, req.body, req.file, req.params.id)));
+  app.get("/api/uploaded-contracts/:id/approved-quotes", (req, res) => res.json({ items: listContractApprovedQuotes(db, req.user, req.params.id) }));
+  app.post("/api/uploaded-contracts/:id/submit", (req, res) => res.json(submitUploadedContract(db, config, req.user, req.params.id, req.body || {})));
+  app.post("/api/uploaded-contracts/:id/decision", (req, res) => res.json(decideUploadedContract(db, config, req.user, req.params.id, req.body)));
+  app.get("/api/uploaded-contracts/:id/preview", async (req, res) => sendAttachmentPreview(res, getUploadedContractFile(db, config, req.user, req.params.id)));
+  app.get("/api/uploaded-contracts/:id/download", (req, res) => {
+    const file = getUploadedContractFile(db, config, req.user, req.params.id);
+    res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.downloadName)}` });
+    res.type(file.mimeType).send(file.buffer);
+  });
 
   app.get("/api/contract-templates", (req, res) => res.json({ items: listContractTemplates(db, req.user) }));
   app.post("/api/contract-templates/upload", contractUpload.single("file"), async (req, res) => res.status(201).json(await uploadContractTemplate(db, config, req.user, req.file, req.body.version)));
@@ -562,8 +656,8 @@ export function createApp({ db, config, logger = console }) {
   });
 
   app.use("/api", (_req, _res, next) => next(new AppError(404, "API_NOT_FOUND", "接口不存在")));
-  app.get("/vendor/pdfjs/pdf.mjs", (_req, res) => res.sendFile(path.join(pdfJsRoot, "build/pdf.mjs")));
-  app.get("/vendor/pdfjs/pdf.worker.mjs", (_req, res) => res.sendFile(path.join(pdfJsRoot, "build/pdf.worker.mjs")));
+  app.get("/vendor/pdfjs/pdf.mjs", (_req, res) => res.sendFile("build/pdf.mjs", { root: pdfJsRoot }));
+  app.get("/vendor/pdfjs/pdf.worker.mjs", (_req, res) => res.sendFile("build/pdf.worker.mjs", { root: pdfJsRoot }));
   app.use("/vendor/pdfjs/cmaps", express.static(path.join(pdfJsRoot, "cmaps"), { dotfiles: "deny", fallthrough: false }));
   app.use("/vendor/pdfjs/standard_fonts", express.static(path.join(pdfJsRoot, "standard_fonts"), { dotfiles: "deny", fallthrough: false }));
   app.use(express.static(webRoot, { dotfiles: "deny", etag: true, fallthrough: true }));

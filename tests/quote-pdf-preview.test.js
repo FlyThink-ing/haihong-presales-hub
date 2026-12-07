@@ -49,3 +49,48 @@ test("PDF 原件在页面内逐页渲染，滚出范围释放画布，关闭弹�
     globalThis.IntersectionObserver = previous;
   }
 });
+
+test("调研 PDF 超过 100 页时分批加载，后续页面仍可查看", async () => {
+  const previous = globalThis.IntersectionObserver;
+  let observer;
+  class Observer {
+    constructor(callback) { this.callback = callback; this.nodes = []; observer = this; }
+    observe(node) { this.nodes.push(node); }
+    disconnect() {}
+  }
+  globalThis.IntersectionObserver = Observer;
+  const status = { textContent: "" };
+  const container = { children: [], append(node) { this.children.push(node); } };
+  const document = { createElement(type) {
+    if (type === "button") return { addEventListener(_type, callback) { this.click = callback; }, remove() { this.removed = true; } };
+    if (type === "canvas") return { width: 0, height: 0, setAttribute() {}, getContext: () => ({}), remove() {} };
+    return { style: {}, dataset: {}, replaceChildren(canvas) { this.canvas = canvas; } };
+  } };
+  const host = { dataset: { pdfUrl: "/api/attachments/fake/preview", pdfBatched: "true" }, ownerDocument: document,
+    querySelector(selector) { return selector === "[data-pdf-status]" ? status : container; }, append(node) { this.button = node; } };
+  const root = { querySelectorAll: () => [host] };
+  const pdfjs = { GlobalWorkerOptions: {}, getDocument() {
+    return { promise: Promise.resolve({ numPages: 205, getPage: async () => ({
+      getViewport: ({ scale }) => ({ width: 600 * scale, height: 800 * scale }),
+      render: () => ({ promise: Promise.resolve(), cancel() {} }), cleanup() {}
+    }) }), destroy: async () => {} };
+  } };
+  try {
+    initializeInlinePdfViewers(root, { loadLibrary: async () => pdfjs });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(status.textContent, "共 205 页");
+    assert.equal(container.children.length, 100);
+    host.button.click();
+    assert.equal(container.children.length, 200);
+    host.button.click();
+    assert.equal(container.children.length, 205);
+    assert.equal(host.button.removed, true);
+    const last = container.children[204];
+    observer.callback([{ target: last, isIntersecting: true }]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(last.canvas.width > 0);
+    disposeInlinePdfViewers(root);
+  } finally {
+    globalThis.IntersectionObserver = previous;
+  }
+});

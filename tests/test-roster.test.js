@@ -15,7 +15,7 @@ function roster() {
     ["sales4", "售前四", "售前顾问", "13000000004", "sales4@example.test"],
     ["sales5", "售前五", "售前顾问", "13000000005", "sales5@example.test"],
     ["general", "综合经理", "综合部经理", "13000000006", "general@example.test"],
-    ["rnd", "研发经理", "研发部经理", "13000000007", "rnd@example.test"],
+    ["rnd", "研发部经理", "研发部经理", "13000000007", "rnd@example.test"],
     ["vpuser", "副总经理", "副总经理", "13000000008", "vp@example.test"],
     ["admin", "系统管理员", "系统管理员", "13000000009", "admin@example.test"]
   ].map(([username, displayName, roleLabel, phone, email]) => ({ username, displayName, roleLabel, phone, email }));
@@ -25,7 +25,7 @@ test("测试名单按正式角色接管既有演示流程且不记录联系方�
   const db = createDatabase(":memory:");
   try {
     const admin = createUser(db, { username: "admin", displayName: "旧管理员", role: "ADMIN", password: "Test-Admin-Only-2026!" });
-    const demoManager = createUser(db, { username: "demo_manager", displayName: "演示研发经理", role: "MANAGER", password: "Test-Manager-Only-2026!" }, admin.id);
+    const demoManager = createUser(db, { username: "demo_manager", displayName: "演示研发部经理", role: "MANAGER", password: "Test-Manager-Only-2026!" }, admin.id);
     createUser(db, { username: "demo_general_manager", displayName: "演示综合经理", role: "MANAGER", positionCode: "GENERAL_MANAGER", password: "Test-General-Only-2026!" }, admin.id);
     createUser(db, { username: "demo_vp", displayName: "演示副总", role: "VP", password: "Test-Vp-Only-2026!" }, admin.id);
     const demoSales = ["north", "east", "central", "south", "southwest"].map(name => createUser(db, { username: `demo_presales_${name}`, displayName: `演示${name}`, role: "PRESALES", managerId: demoManager.id, password: "Test-Sales-Only-2026!" }, admin.id));

@@ -59,16 +59,11 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
         disableRange: true, disableStream: true, cMapUrl: "/vendor/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/vendor/pdfjs/standard_fonts/" });
       state.document = await state.task.promise;
       if (state.stopped) return;
-      if (!Number.isInteger(state.document.numPages) || state.document.numPages < 1 || state.document.numPages > 100) throw new Error("PDF page limit");
+      const batched = host.dataset.pdfBatched === "true";
+      if (!Number.isInteger(state.document.numPages) || state.document.numPages < 1 || (state.document.numPages > 100 && !batched)) throw new Error("PDF page limit");
       status.textContent = `共 ${state.document.numPages} 页`;
-      for (let number = 1; number <= state.document.numPages; number++) {
-        const node = host.ownerDocument.createElement("div");
-        node.className = "quote-pdf-page"; node.textContent = `第 ${number} 页加载中…`;
-        node.dataset.pdfPage = String(number); container.append(node);
-        state.pages.push({ number, node, wanted: false, canvas: null, page: null, renderTask: null, rendering: false });
-      }
+      const lookup = new Map();
       if (typeof IntersectionObserver === "function") {
-        const lookup = new Map(state.pages.map(entry => [entry.node, entry]));
         state.observer = new IntersectionObserver(entries => {
           for (const visible of entries) {
             const entry = lookup.get(visible.target);
@@ -78,11 +73,34 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
           }
           drain();
         }, { rootMargin: "800px 0px" });
-        for (const entry of state.pages) state.observer.observe(entry.node);
-      } else {
-        for (const entry of state.pages) { entry.wanted = true; state.queue.push(entry); }
-        drain();
       }
+      let nextPage = 1;
+      let moreButton;
+      const appendPages = () => {
+        if (state.stopped) return;
+        const last = Math.min(state.document.numPages, nextPage + 99);
+        for (; nextPage <= last; nextPage++) {
+          const node = host.ownerDocument.createElement("div");
+          node.className = "quote-pdf-page"; node.textContent = `第 ${nextPage} 页加载中…`;
+          node.dataset.pdfPage = String(nextPage); container.append(node);
+          const entry = { number: nextPage, node, wanted: false, canvas: null, page: null, renderTask: null, rendering: false };
+          state.pages.push(entry);
+          lookup.set(node, entry);
+          if (state.observer) state.observer.observe(node);
+          else { entry.wanted = true; state.queue.push(entry); }
+        }
+        if (nextPage > state.document.numPages) moreButton?.remove();
+        if (!state.observer) drain();
+      };
+      if (batched && state.document.numPages > 100) {
+        moreButton = host.ownerDocument.createElement("button");
+        moreButton.type = "button";
+        moreButton.className = "button small quote-pdf-more";
+        moreButton.textContent = "加载后续页面";
+        moreButton.addEventListener("click", appendPages);
+        host.append(moreButton);
+      }
+      appendPages();
     })().catch(fail);
   }
 }

@@ -406,7 +406,7 @@ function quoteBody(snapshot, approvals, snapshotHash) {
       ["最终优惠价", money(snapshot.finalDiscountCents)]
     ], [5200, 4160]),
     paragraph("审批记录", { heading: HeadingLevel.HEADING_1, before: 320, after: 120 }),
-    table([["审批阶段", "审批人", "结果", "意见", "时间"], ...approvals.map(item => [{ MANAGER: "研发经理", GENERAL_MANAGER: "综合部经理", VP: "副总经理" }[item.stage] || "审批人", item.approverName, item.decision === "APPROVED" ? "通过" : "退回", item.comment, item.createdAt])], [1400, 1500, 900, 3500, 2060])
+    table([["审批阶段", "审批人", "结果", "意见", "时间"], ...approvals.map(item => [{ MANAGER: "研发部经理", GENERAL_MANAGER: "综合部经理", VP: "副总经理" }[item.stage] || "审批人", item.approverName, item.decision === "APPROVED" ? "通过" : "退回", item.comment, item.createdAt])], [1400, 1500, 900, 3500, 2060])
   ];
   if (snapshot.notes) body.push(paragraph("报价备注", { heading: HeadingLevel.HEADING_1, before: 320, after: 120 }), paragraph(snapshot.notes));
   return body;

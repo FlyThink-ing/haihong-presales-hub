@@ -15,6 +15,9 @@ export const CUSTOMER_STATUSES = Object.freeze([
   "中止"
 ]);
 
+export const CUSTOMER_RELATIONSHIPS = Object.freeze(["POTENTIAL", "DEAL"]);
+export const PROJECT_STAGES = CUSTOMER_STATUSES;
+
 export const QUOTE_STATUSES = Object.freeze({
   DRAFT: "DRAFT",
   PENDING_MANAGER: "PENDING_MANAGER",

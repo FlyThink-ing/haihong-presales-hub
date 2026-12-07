@@ -7,7 +7,8 @@ import vm from "node:vm";
 import { createContact, createFollowup } from "../server/customer-activity-service.js";
 import { updateCustomerMapPoint } from "../server/customer-service.js";
 import { getMapOverview } from "../server/map-service.js";
-import { createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { actOnReminder, createReminder, getReminder, listReminderEvents, listReminders } from "../server/reminder-service.js";
 import { sha256 } from "../server/security.js";
 import { createSurvey } from "../server/survey-service.js";
@@ -35,7 +36,7 @@ function approvalObjects(f) {
   const followup = createFollowup(f.db, f.salesA, customer.id, { method: "PHONE", occurredAt: "2026-09-01T08:00:00.000Z", content: "虚构跟进", nextAction: "虚构下一步" }).followup;
   const survey = createSurvey(f.db, f.salesA, { templateId: "MES-PRESALES-SURVEY:A/0", customerId: customer.id, projectId: project.id, title: "虚构受限调研" });
   const quote = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id, "REVIEW"));
-  submitQuote(f.db, f.salesA, quote.id);
+  submitDemoQuote(f.db, f.salesA, quote.id);
   decideQuote(f.db, f.manager, quote.id, { decision: "APPROVED", comment: "虚构终审" });
   decideQuote(f.db, f.generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部审核" });
   return { customer, project, quote, targets: [{ type: "CONTACT", id: contact.id }, { type: "FOLLOWUP", id: followup.id }, { type: "SURVEY", id: survey.id }] };

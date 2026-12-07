@@ -9,7 +9,8 @@ import { Document, Packer, Paragraph } from "docx";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { __test as docxTest } from "../server/docx-service.js";
-import { createQuote, decideQuote, getQuoteVersion, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote, getQuoteVersion } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { sha256 } from "../server/security.js";
 import { quoteDetailRoundingAdjustment, quoteDetailRoundingAllocations, quoteDetailTotalsMismatch, quoteDetailTotalsMismatchMessage } from "../web/quote-math.js";
 import { createClientId } from "../web/core-use-ui.js";
@@ -28,13 +29,13 @@ function removeTempDirectory(directory) {
 
 test("截图填写方式通过报价页面收集并提交，金额含千分位也可保存", async () => {
   const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
-  const names = ["escapeHtml", "parseScaledDecimal", "quoteCustomerContact", "quoteEditorRow", "quoteRowHasContent", "collectQuoteItems", "collectQuoteMetadata", "collectQuotePayload", "plainQuoteMoney", "quoteAmountUppercase", "updateQuoteEditorSummary", "resizeQuoteTextarea", "openQuoteEditor"];
+  const names = ["escapeHtml", "parseScaledDecimal", "quoteCustomerContact", "quoteEditorRow", "quoteRowHasContent", "collectQuoteItems", "collectQuoteMetadata", "collectQuotePayload", "plainQuoteMoney", "quoteAmountUppercase", "updateQuoteEditorSummary", "resizeQuoteTextarea", "quoteProjectFields", "bindQuoteProjectFields", "resolveQuoteProject", "openQuoteEditor"];
   const functions = names.map(name => {
     const match = source.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`));
     assert.ok(match, `${name} 页面函数必须存在`);
     return match[0];
   }).join("\n");
-  const element = (value = "") => ({ value, dataset: {}, textContent: "", listeners: {}, classList: { add() {}, remove() {} }, addEventListener(type, listener) { this.listeners[type] = listener; } });
+  const element = (value = "") => ({ value, dataset: {}, textContent: "", listeners: {}, classList: { add() {}, remove() {} }, insertAdjacentHTML() {}, addEventListener(type, listener) { this.listeners[type] = listener; } });
   const makeRow = (section, values) => {
     const fields = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, element(value)]));
     fields[".qe-unit-preview"] = element(); fields[".qe-untaxed-preview"] = element();
@@ -45,7 +46,7 @@ test("截图填写方式通过报价页面收集并提交，金额含千分位�
     makeRow("DETAIL", { ".qe-name": "设备对接", ".qe-subitem": "根据现场设备对接", ".qe-unit": "人天", ".qe-quantity": "10", ".qe-taxed": "20,000.00", ".qe-tax": "13", ".qe-notes": "" })
   ];
   const fields = Object.fromEntries(Object.entries({
-    "#quote-editor": "", "#quote-customer-display": "虚构云帆制造有限公司", "#quote-contact-name": "", "#quote-contact-phone": "",
+    "#quote-project": "project", "#quote-project-name": "", "#quote-project-new": "", "#quote-project-fields": "", "#quote-editor": "", "#quote-customer-display": "虚构云帆制造有限公司", "#quote-contact-name": "", "#quote-contact-phone": "",
     "#quote-seller-name": "虚构售前", "#quote-seller-phone": "13000000000", "#quote-seller-email": "sales@example.invalid",
     "#quote-date": "2026-10-31", "#quote-validity": "30 天", "#quote-delivery": "按合同", "#quote-payment": "按合同",
     "#quote-bank": "虚构银行", "#quote-account": "虚构账号", "#quote-final-price": "", "#quote-notes": "不含第三方接口费用",
@@ -119,6 +120,8 @@ test("截图填写方式通过报价页面收集并提交，金额含千分位�
   assert.equal(submitted, null);
   assert.equal(customerDialog.initialName, "虚构新增客户");
   await customerDialog.onCreated({ id: "new-customer", fullName: "虚构新增客户" });
+  fields["#quote-project"].value = "__new__";
+  fields["#quote-project-name"].value = "虚构新增项目";
   scheduled();
   await resumed;
   assert.equal(submitted.customerId, "new-customer");
@@ -239,7 +242,7 @@ test("同税率及同含税总额的尾差分摊到明细，审批快照和 Word
   assert.equal(quote.detailItems.reduce((sum, item) => sum + item.untaxedAmountCents, 0), 5);
   assert.equal(quote.detailRoundingAdjustmentCents, -1);
   assert.equal(quote.detailSubtotalUntaxedCents, 4);
-  submitQuote(f.db, f.salesA, quote.id);
+  submitDemoQuote(f.db, f.salesA, quote.id);
   for (const actor of [f.manager, f.generalManager, f.vp]) decideQuote(f.db, actor, quote.id, { decision: "APPROVED", comment: "虚构通过" });
   const snapshot = JSON.parse(f.db.prepare(`SELECT snapshot_json FROM quote_versions WHERE id = ?`).get(quote.id).snapshot_json);
   assert.equal(snapshot.roundingPolicy, "ALLOCATE_V2");
@@ -263,7 +266,7 @@ test("旧版已发送报价沿用原快照的明细合计", t => {
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "旧版尾差");
   const input = { ...sampleQuoteInput(customer.id, project.id, "LEGACY-ROUNDING"), items: [row("总价", 5)], detailItems: [row("一", 1), row("二", 4)], finalDiscountCents: 5 };
   const quote = createQuote(f.db, f.salesA, input);
-  submitQuote(f.db, f.salesA, quote.id);
+  submitDemoQuote(f.db, f.salesA, quote.id);
   const snapshot = JSON.parse(f.db.prepare(`SELECT snapshot_json FROM quote_versions WHERE id = ?`).get(quote.id).snapshot_json);
   snapshot.schemaVersion = 2;
   delete snapshot.roundingPolicy;
@@ -284,7 +287,7 @@ test("历史未发送报价的总价与明细不一致时不能直接送审", t 
   const input = { ...sampleQuoteInput(customer.id, project.id, "OLD-MISMATCH"), items: [row("总价", 10_000)], detailItems: [row("明细", 10_000)], finalDiscountCents: 10_000 };
   const quote = createQuote(f.db, f.salesA, input);
   f.db.prepare(`UPDATE quote_items SET taxed_amount_cents = 100, untaxed_amount_cents = 88, untaxed_unit_price_cents = 88 WHERE quote_version_id = ? AND section = 'DETAIL'`).run(quote.id);
-  assert.throws(() => submitQuote(f.db, f.salesA, quote.id), error => error.code === "QUOTE_DETAIL_TOTAL_MISMATCH");
+  assert.throws(() => submitDemoQuote(f.db, f.salesA, quote.id), error => error.code === "QUOTE_DETAIL_TOTAL_MISMATCH");
   assert.equal(getQuoteVersion(f.db, f.salesA, quote.id).status, "DRAFT");
 });
 

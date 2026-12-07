@@ -1,11 +1,13 @@
 import { listContacts, listFollowups, listProjects } from "./customer-activity-service.js";
 import { listContracts } from "./contract-service.js";
+import { listUploadedContracts } from "./uploaded-contract-service.js";
 import { getCustomer } from "./customer-service.js";
 import { MANAGER_POSITIONS, ROLES } from "./domain.js";
 import { canReadAllCustomersAndQuotes, canReadCustomer } from "./permissions.js";
 import { getQuoteVersion } from "./quote-service.js";
 import { listCustomerReminders } from "./reminder-service.js";
 import { listSurveys } from "./survey-service.js";
+import { listSurveyRecords } from "./survey-record-service.js";
 import { listAttachments } from "./attachment-service.js";
 
 function parseJson(value) {
@@ -107,6 +109,7 @@ function quoteSummary(quote) {
     quoteId: quote.quoteId,
     quoteNumber: quote.quoteNumber,
     versionLabel: quote.versionLabel,
+    isCurrent: quote.isCurrent,
     status: quote.status,
     currentApprovalStage: quote.currentApprovalStage,
     sourceKind: quote.sourceKind,
@@ -116,6 +119,7 @@ function quoteSummary(quote) {
     subtotalTaxedCents: quote.subtotalTaxedCents,
     finalDiscountCents: quote.finalDiscountCents,
     submittedAt: quote.submittedAt,
+    submittedBy: quote.submittedBy,
     createdAt: quote.createdAt,
     approvals: quote.approvals
   };
@@ -149,7 +153,7 @@ export function getCustomerWorkspace(db, actor, customerId) {
   const surveys = listSurveys(db, actor).filter(item => item.customer.id === customerId);
   const quotes = db.prepare(`
     SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
-    WHERE q.customer_id = ? ORDER BY q.created_at DESC, qv.revision DESC
+    WHERE q.customer_id = ? AND q.deleted_at IS NULL ORDER BY q.created_at DESC, qv.revision DESC
   `).all(customerId).map(row => getQuoteVersion(db, actor, row.id));
   const contracts = listContracts(db, actor).filter(item => item.customer.id === customerId);
   const storedFiles = customerStoredFiles(db, customerId, surveys, quotes);
@@ -174,7 +178,9 @@ export function getCustomerWorkspace(db, actor, customerId) {
     followups,
     reminders,
     surveys,
+    surveyRecords: listSurveyRecords(db, actor, { customerId }),
     quotes: quotes.map(quoteSummary),
+    uploadedContracts: listUploadedContracts(db, actor, customerId),
     contracts: contracts.map(contractSummary),
     files,
     businessAttachments,
@@ -188,11 +194,12 @@ export function getCoreCustomerWorkspace(db, actor, customerId) {
   const canReadFollowups = canReadCustomer(db, actor, customerId);
   const quotes = db.prepare(`
     SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
-    WHERE q.customer_id = ? ORDER BY q.created_at DESC, qv.revision DESC
+    WHERE q.customer_id = ? AND q.deleted_at IS NULL ORDER BY q.created_at DESC, qv.revision DESC
   `).all(customerId).map(row => getQuoteVersion(db, actor, row.id));
   const canWrite = actor.role === ROLES.ADMIN || (actor.role === ROLES.PRESALES && customer.owner.id === actor.id);
   return {
     customer,
+    projects: listProjects(db, actor, customerId, { companyDirectory: true }),
     permissions: {
       canEditCustomer: canWrite,
       canMaintainActivity: canWrite,
@@ -201,7 +208,8 @@ export function getCoreCustomerWorkspace(db, actor, customerId) {
       )
     },
     contacts,
-    ...(canReadFollowups ? { followups: listFollowups(db, actor, customerId, { basic: true }) } : {}),
-    quotes: quotes.map(quoteSummary)
+    ...(canReadFollowups ? { followups: listFollowups(db, actor, customerId, { basic: true }), surveyRecords: listSurveyRecords(db, actor, { customerId }) } : {}),
+    quotes: quotes.map(quoteSummary),
+    uploadedContracts: listUploadedContracts(db, actor, customerId)
   };
 }

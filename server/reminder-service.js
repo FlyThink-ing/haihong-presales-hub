@@ -51,7 +51,7 @@ function relatedObject(db, actor, customerId, relatedType, relatedId) {
     const row = db.prepare(`
       SELECT qv.id, qv.revision, qv.status, qv.approval_stage, q.quote_number
       FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
-      WHERE qv.id = ? AND q.customer_id = ?
+      WHERE qv.id = ? AND q.customer_id = ? AND q.deleted_at IS NULL
     `).get(relatedId, customerId);
     if (!row || (actor.role === ROLES.VP && !(row.status === "APPROVED" || (row.status === "PENDING_VP" && (row.approval_stage || "VP") === "VP")))) return null;
     return { type: relatedType, id: row.id, label: `报价：${row.quote_number} V${row.revision}.0`, target: { page: "quote", id: row.id } };
@@ -98,7 +98,7 @@ const REMINDER_SELECT = `
 `;
 
 function assertAssignment(db, actor, customerId, assigneeId) {
-  const customer = db.prepare(`SELECT owner_id FROM customers WHERE id = ?`).get(customerId);
+  const customer = db.prepare(`SELECT owner_id FROM customers WHERE id = ? AND deleted_at IS NULL`).get(customerId);
   assert(customer, 404, "CUSTOMER_NOT_FOUND", "客户不存在或当前账号无权访问");
   const assignee = db.prepare(`SELECT id, role, manager_id, is_active FROM users WHERE id = ?`).get(assigneeId);
   assert(assignee?.is_active && assignee.role === ROLES.PRESALES, 400, "ASSIGNEE_INVALID", "提醒负责人必须是已启用的售前人员");
@@ -189,7 +189,7 @@ export function listReminderRelatedTargets(db, actor, customerId) {
   }
   const quoteRows = db.prepare(`
     SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
-    WHERE q.customer_id = ? ${actor.role === ROLES.VP ? "AND (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP'))" : ""}
+    WHERE q.customer_id = ? AND q.deleted_at IS NULL ${actor.role === ROLES.VP ? "AND (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP'))" : ""}
     ORDER BY qv.created_at DESC
   `).all(customerId);
   for (const row of quoteRows) targets.push(relatedObject(db, actor, customerId, "QUOTE_VERSION", row.id));

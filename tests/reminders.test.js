@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createReminder, actOnReminder } from "../server/reminder-service.js";
-import { createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase } from "./test-utils.js";
 
 test("本人可建提醒，领导可指派；被指派事项延期必须说明原因", () => {
@@ -37,7 +38,7 @@ test("副总经理仅可向终审相关客户的当前负责人指派提醒", ()
     const time = new Date(Date.now() + 86_400_000).toISOString();
     assert.throws(() => createReminder(db, vp, { customerId: other.id, assigneeId: salesB.id, title: "越权副总提醒", remindAt: time }), error => error.code === "REMINDER_ASSIGN_FORBIDDEN");
     const quote = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "VP-REMINDER"));
-    submitQuote(db, salesA, quote.id);
+    submitDemoQuote(db, salesA, quote.id);
     decideQuote(db, manager, quote.id, { decision: "APPROVED", comment: "虚构一级审批同意" });
     decideQuote(db, generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部二审同意" });
     const reminder = createReminder(db, vp, { customerId: customer.id, assigneeId: salesA.id, title: "虚构终审补充材料提醒", remindAt: time });

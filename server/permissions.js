@@ -27,16 +27,34 @@ export function customerReadScope(actor) {
 
 export function canReadCustomer(db, actor, customerId) {
   const { condition, params } = customerReadScope(actor);
-  return Boolean(db.prepare(`SELECT 1 FROM customers WHERE id = @customerId AND ${condition}`).get({ ...params, customerId }));
+  return Boolean(db.prepare(`SELECT 1 FROM customers WHERE id = @customerId AND deleted_at IS NULL AND ${condition}`).get({ ...params, customerId }));
 }
 
 export function requireCustomerAccess(db, actor, customerId, { companyDirectory = false } = {}) {
   const allowed = companyDirectory && canReadAllCustomersAndQuotes(actor)
-    ? Boolean(db.prepare("SELECT 1 FROM customers WHERE id = ?").get(customerId))
+    ? Boolean(db.prepare("SELECT 1 FROM customers WHERE id = ? AND deleted_at IS NULL").get(customerId))
     : canReadCustomer(db, actor, customerId);
   if (!allowed) {
     throw new AppError(404, "CUSTOMER_NOT_FOUND", "客户不存在或当前账号无权访问");
   }
+}
+
+export function canDecideSurveyReview(db, actor, review) {
+  return actor.role === ROLES.MANAGER && !review.result && findCurrentQuoteManager(db, review.customer_id)?.id === actor.id;
+}
+
+export function requireSurveyReviewAccess(db, actor, reviewId) {
+  const review = db.prepare(`
+    SELECT review.*, r.customer_id FROM survey_feasibility_reviews review
+    JOIN survey_records r ON r.id = review.survey_record_id
+    JOIN customers c ON c.id = r.customer_id AND c.deleted_at IS NULL
+    WHERE review.id = ?
+  `).get(reviewId);
+  if (!review || !(canReadCustomer(db, actor, review.customer_id) || canDecideSurveyReview(db, actor, review)
+    || (actor.role === ROLES.MANAGER && actor.id === review.decided_by))) {
+    throw new AppError(404, "SURVEY_REVIEW_NOT_FOUND", "技术评审不存在或当前账号无权访问");
+  }
+  return review;
 }
 
 // 整个工作簿可能包含多客户：单客户权限不能变成整批来源权限。
@@ -63,7 +81,7 @@ export function canReadImportJob(db, actor, jobId) {
 }
 
 export function canApproveCustomerQuote(db, actor, customerId, stage) {
-  const customer = db.prepare(`SELECT owner_id FROM customers WHERE id = ?`).get(customerId);
+  const customer = db.prepare(`SELECT owner_id FROM customers WHERE id = ? AND deleted_at IS NULL`).get(customerId);
   if (!customer) return false;
   if (actor.role === ROLES.ADMIN) return true;
   if (stage === QUOTE_APPROVAL_STAGES.MANAGER && actor.role === ROLES.MANAGER && actor.positionCode !== MANAGER_POSITIONS.GENERAL_MANAGER) {
@@ -80,7 +98,8 @@ export function canVpAccessCustomerForApproval(db, actor, customerId) {
   return Boolean(db.prepare(`
     SELECT 1
     FROM quotes q JOIN quote_versions qv ON qv.quote_id = q.id
-    WHERE q.customer_id = ?
+    JOIN customers c ON c.id = q.customer_id
+    WHERE q.customer_id = ? AND q.deleted_at IS NULL AND c.deleted_at IS NULL
       AND (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP'))
     LIMIT 1
   `).get(customerId));

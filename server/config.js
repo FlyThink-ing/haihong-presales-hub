@@ -26,6 +26,20 @@ function trustProxy(value) {
   throw new Error("HH_TRUST_PROXY 仅允许设置为 loopback");
 }
 
+function workbookViewerConfig(env, dataMode) {
+  const { HH_ONLYOFFICE_URL: url, HH_ONLYOFFICE_STORAGE_URL: storageUrl, HH_ONLYOFFICE_JWT_SECRET: jwtSecret } = env;
+  if (!url && !storageUrl && !jwtSecret) return null;
+  const origin = (value, name) => {
+    let parsed;
+    try { parsed = new URL(value); } catch { throw new Error(`${name} 必须是有效的 HTTP(S) 源地址`); }
+    const protocolOk = parsed.protocol === "https:" || (dataMode === "TEST" && parsed.protocol === "http:");
+    if (!protocolOk || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) throw new Error(`${name} 必须是独立源地址，正式环境要求 HTTPS`);
+    return parsed.origin;
+  };
+  if (!jwtSecret || jwtSecret.length < 32) throw new Error("HH_ONLYOFFICE_JWT_SECRET 必须至少 32 字符");
+  return { origin: origin(url, "HH_ONLYOFFICE_URL"), storageOrigin: origin(storageUrl, "HH_ONLYOFFICE_STORAGE_URL"), jwtSecret };
+}
+
 export function loadConfig(env = process.env, cwd = process.cwd()) {
   const dataMode = choice(env.HH_DATA_MODE, "TEST", "HH_DATA_MODE", ["TEST", "PRODUCTION"]);
   const quoteTemplate = String(env.HH_QUOTE_STANDARD_TEMPLATE_PATH || "").trim();
@@ -45,6 +59,7 @@ export function loadConfig(env = process.env, cwd = process.cwd()) {
     launchProfile: choice(env.HH_LAUNCH_PROFILE, "FULL", "HH_LAUNCH_PROFILE", ["CORE", "FULL"]),
     dataMode,
     allowUnapprovedQuoteExport: dataMode === "TEST" && env.HH_ALLOW_UNAPPROVED_QUOTE_EXPORT === "true",
-    trustProxy: trustProxy(env.HH_TRUST_PROXY)
+    trustProxy: trustProxy(env.HH_TRUST_PROXY),
+    workbookViewer: workbookViewerConfig(env, dataMode)
   };
 }

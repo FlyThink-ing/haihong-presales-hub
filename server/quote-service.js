@@ -2,13 +2,17 @@ import { randomUUID } from "node:crypto";
 import { audit } from "./audit.js";
 import { nowIso } from "./database.js";
 import { AppError, assert, MANAGER_POSITIONS, QUOTE_APPROVAL_STAGES, QUOTE_STATUSES, ROLES } from "./domain.js";
-import { canApproveCustomerQuote, canReadAllCustomersAndQuotes, canReadCustomer } from "./permissions.js";
+import { canApproveCustomerQuote, canReadAllCustomersAndQuotes, canReadCustomer, requireSurveyReviewAccess } from "./permissions.js";
 import { sha256 } from "./security.js";
 import { findCurrentQuoteManager, listQuoteHandoffs, requireCurrentQuoteManager } from "./quote-handoff-service.js";
-import { cloneCurrentAttachments, freezeAttachments, listAttachmentSnapshot, listAttachments } from "./attachment-service.js";
-import { listQuoteVersionFiles } from "./file-service.js";
+import { requireQuoteSurveyReview } from "./survey-feasibility-service.js";
+import { cloneCurrentAttachments, freezeAttachments, insertAttachmentVersion, listAttachmentSnapshot, listAttachments, validateQuoteAttachmentFormat } from "./attachment-service.js";
+import { listQuoteVersionFiles, removeManagedFile, storeManagedBuffer } from "./file-service.js";
 import { quoteDetailRoundingAdjustment, quoteDetailRoundingAllocations, quoteDetailTotalsMismatch, quoteDetailTotalsMismatchMessage } from "../web/quote-math.js";
 import { requireQuoteReviewForSubmit } from "./quote-review-repository.js";
+import { quoteResearch } from "./quote-research.js";
+import { inspectQuoteBinding, requireMatchingQuoteBinding, requireQuoteBindingReview } from "./quote-binding.js";
+import { requireFixedQuoteFields } from "./quote-fixed-check.js";
 
 export const QUOTE_COMPANY = Object.freeze({
   name: "河南海弘软件技术有限公司",
@@ -28,6 +32,7 @@ function normalizeQuoteMetadata(input, defaults = {}) {
   const quoteDate = cleanText(merged.quoteDate, 10) || nowIso().slice(0, 10);
   assert(/^\d{4}-\d{2}-\d{2}$/.test(quoteDate), 400, "QUOTE_DATE_INVALID", "报价日期格式无效");
   return {
+    ...quoteResearch(merged),
     quoteDate,
     customerName: cleanText(merged.customerName, 300),
     validity: cleanText(merged.validity, 50) || "30 天",
@@ -108,13 +113,16 @@ export function calculateQuoteItems(items) {
 
 function readVersionBundle(db, versionId) {
   const version = db.prepare(`
-    SELECT qv.*, q.quote_number, q.customer_id, q.project_id, q.created_by AS quote_created_by,
-      c.owner_id, c.full_name AS customer_name, p.name AS project_name
+    SELECT qv.*, q.quote_number, q.customer_id, q.project_id, q.created_by AS quote_created_by, q.current_version_id,
+      c.owner_id, c.full_name AS customer_name, c.short_name AS customer_short_name, p.name AS project_name,
+      submitter.id AS submitter_id, submitter.display_name AS submitter_name
     FROM quote_versions qv
     JOIN quotes q ON q.id = qv.quote_id
     JOIN customers c ON c.id = q.customer_id
     JOIN projects p ON p.id = q.project_id
-    WHERE qv.id = ?
+    LEFT JOIN users submitter ON submitter.id = COALESCE(qv.submitted_by,
+      (SELECT a.actor_id FROM audit_logs a WHERE a.entity_type = 'QUOTE_VERSION' AND a.entity_id = qv.id AND a.action = 'QUOTE_SUBMITTED' AND a.actor_id IS NOT NULL ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1))
+    WHERE qv.id = ? AND q.deleted_at IS NULL AND c.deleted_at IS NULL
   `).get(versionId);
   if (!version) throw new AppError(404, "QUOTE_VERSION_NOT_FOUND", "报价版本不存在或当前账号无权访问");
   const storedItems = db.prepare(`SELECT * FROM quote_items WHERE quote_version_id = ? ORDER BY section, line_no`).all(versionId).map(row => ({
@@ -166,7 +174,8 @@ function versionView(db, versionId, actor = null) {
       ? [QUOTE_APPROVAL_STAGES.MANAGER, QUOTE_APPROVAL_STAGES.VP]
       : [QUOTE_APPROVAL_STAGES.MANAGER, QUOTE_APPROVAL_STAGES.GENERAL_MANAGER, QUOTE_APPROVAL_STAGES.VP];
   const versionHistory = db.prepare(`
-    SELECT id, revision, status, approval_stage, created_at, submitted_at
+    SELECT id, revision, status, approval_stage, created_at, submitted_at,
+      COALESCE(json_extract(snapshot_json, '$.priceAdjustment.effectiveAt'), json_extract(snapshot_json, '$.commercialDiscount.effectiveAt')) IS NOT NULL AS price_adjusted
     FROM quote_versions
     WHERE quote_id = ? AND revision < ?
     ORDER BY revision
@@ -175,6 +184,7 @@ function versionView(db, versionId, actor = null) {
     revision: item.revision,
     versionLabel: `V${item.revision}.0`,
     status: item.status,
+    ...(item.price_adjusted ? { priceAdjustment: true } : {}),
     createdAt: item.created_at,
     submittedAt: item.submitted_at,
     ...(actor ? { canView: canViewVersion(actor, version.owner_id) } : {}),
@@ -200,9 +210,13 @@ function versionView(db, versionId, actor = null) {
     draftEtag: version.draft_etag,
     draftSavedAt: version.draft_saved_at,
     versionLabel: `V${version.revision}.0`,
+    isCurrent: version.current_version_id === version.id,
     status: version.status,
     roundingPolicy: version.snapshot_json ? (submittedContent?.roundingPolicy || "LEGACY") : "ALLOCATE_V2",
     approvalWorkflow,
+    priceAdjustment: submittedContent?.priceAdjustment || submittedContent?.commercialDiscount || null,
+    surveyReview: submittedContent?.surveyReview || null,
+    requirementSource: submittedContent?.requirementSource || (submittedContent?.surveyReview ? "SURVEY_REVIEW" : null),
     currentApprovalStage: version.approval_stage || (version.status === QUOTE_STATUSES.PENDING_MANAGER ? QUOTE_APPROVAL_STAGES.MANAGER : version.status === QUOTE_STATUSES.PENDING_VP ? QUOTE_APPROVAL_STAGES.VP : null),
     notes: version.notes,
     metadata: normalizeQuoteMetadata(JSON.parse(version.metadata_json || "{}")),
@@ -223,16 +237,26 @@ function versionView(db, versionId, actor = null) {
     versionHistory,
     pendingManager,
     pendingManagerIssue: version.status === QUOTE_STATUSES.PENDING_MANAGER && !pendingManager
-      ? { code: "QUOTE_MANAGER_REQUIRED", message: "当前研发经理配置无效或不唯一，待调整后才能处理一级审批。" }
+      ? { code: "QUOTE_MANAGER_REQUIRED", message: "当前研发部经理配置无效或不唯一，待调整后才能处理一级审批。" }
       : null,
     handoffs: listQuoteHandoffs(db, versionId),
     submittedAt: version.submitted_at,
+    submittedBy: version.submitted_at && version.submitter_id ? { id: version.submitter_id, displayName: version.submitter_name } : null,
     lockedAt: version.locked_at,
     snapshotHash: version.snapshot_hash,
     createdBy: version.created_by,
     createdAt: version.created_at
   };
   if (actor) {
+    if (result.surveyReview?.id) {
+      try {
+        const review = requireSurveyReviewAccess(db, actor, result.surveyReview.id);
+        result.canViewSurveyReview = review.customer_id === version.customer_id;
+      } catch (error) {
+        if (error.code !== "SURVEY_REVIEW_NOT_FOUND") throw error;
+        result.canViewSurveyReview = false;
+      }
+    }
     result.attachments = version.status === QUOTE_STATUSES.DRAFT
       ? listAttachments(db, actor, { targetType: "QUOTE_VERSION", targetId: versionId })
       : { mode: "SNAPSHOT", items: listAttachmentSnapshot(db, actor, "QUOTE_SUBMISSION", versionId) };
@@ -373,7 +397,7 @@ export function createUploadedQuote(db, actor, input = {}) {
   const amount = requireInteger(input.amountCents, "文件含税总额", { min: 1 });
   const customer = db.prepare(`SELECT * FROM customers WHERE id = ?`).get(input.customerId);
   const creator = db.prepare(`SELECT display_name, phone, email FROM users WHERE id = ?`).get(actor.id);
-  const metadata = normalizeQuoteMetadata({}, { customerName: customer.full_name, sellerName: creator.display_name, sellerPhone: creator.phone || "", sellerEmail: creator.email || "" });
+  const metadata = normalizeQuoteMetadata(quoteResearch(input, {}, { required: true }), { customerName: customer.full_name, sellerName: creator.display_name, sellerPhone: creator.phone || "", sellerEmail: creator.email || "" });
   metadata.sourceKind = "UPLOADED";
   const quoteId = randomUUID();
   const versionId = randomUUID();
@@ -400,13 +424,18 @@ export function updateUploadedQuote(db, actor, versionId, input = {}) {
   assert(db.prepare(`SELECT current_version_id FROM quotes WHERE id = ?`).get(version.quote_id)?.current_version_id === versionId, 409, "QUOTE_VERSION_NOT_CURRENT", "只能修改当前报价版本");
   assert(Number.isSafeInteger(input.expectedDraftEtag) && input.expectedDraftEtag === version.draft_etag, 409, "DRAFT_VERSION_CHANGED", "报价已更新，请重新打开后修改");
   const amount = requireInteger(input.amountCents, "文件含税总额", { min: 1 });
-  if (amount === version.final_discount_cents) return getQuoteVersion(db, actor, versionId);
+  const previousMetadata = JSON.parse(version.metadata_json || "{}");
+  const research = quoteResearch(input, previousMetadata, { required: true });
+  const metadata = { ...previousMetadata, ...research };
+  if (amount === version.final_discount_cents && JSON.stringify(metadata) === JSON.stringify(previousMetadata)) return getQuoteVersion(db, actor, versionId);
   const timestamp = nowIso();
   db.transaction(() => {
-    const result = db.prepare(`UPDATE quote_versions SET subtotal_taxed_cents = ?, final_discount_cents = ?, draft_etag = draft_etag + 1, draft_saved_at = ? WHERE id = ? AND draft_etag = ?`)
-      .run(amount, amount, timestamp, versionId, version.draft_etag);
+    const result = db.prepare(`UPDATE quote_versions SET subtotal_taxed_cents = ?, final_discount_cents = ?, metadata_json = ?, draft_etag = draft_etag + 1, draft_saved_at = ? WHERE id = ? AND draft_etag = ?`)
+      .run(amount, amount, JSON.stringify(metadata), timestamp, versionId, version.draft_etag);
     assert(result.changes === 1, 409, "DRAFT_VERSION_CHANGED", "报价已更新，请重新打开后修改");
     audit(db, { actorId: actor.id, action: "UPLOADED_QUOTE_AMOUNT_UPDATED", entityType: "QUOTE_VERSION", entityId: versionId, summary: { previousAmountCents: version.final_discount_cents, amountCents: amount } });
+    if (research.researchContact !== previousMetadata.researchContact || research.researchCostCents !== previousMetadata.researchCostCents || research.researchPersonDaysHundredths !== previousMetadata.researchPersonDaysHundredths)
+      audit(db, { actorId: actor.id, action: "QUOTE_RESEARCH_UPDATED", entityType: "QUOTE_VERSION", entityId: versionId, summary: { before: quoteResearch(previousMetadata), after: research } });
   })();
   return getQuoteVersion(db, actor, versionId);
 }
@@ -450,6 +479,9 @@ export function submitQuote(db, actor, versionId, input = {}) {
   const uploaded = JSON.parse(version.metadata_json || "{}").sourceKind === "UPLOADED";
   assert(version.status === QUOTE_STATUSES.DRAFT, 409, "QUOTE_NOT_DRAFT", "仅草稿报价可以提交审批");
   assert(version.owner_id === actor.id || actor.role === ROLES.ADMIN, 403, "QUOTE_SUBMIT_FORBIDDEN", "仅客户负责人可以提交报价");
+  const requirementSource = input.requirementSource === undefined ? "SURVEY_REVIEW" : input.requirementSource;
+  assert(["SURVEY_REVIEW", "QUOTE_DOCUMENT"].includes(requirementSource) && (requirementSource !== "QUOTE_DOCUMENT" || uploaded),
+    422, "QUOTE_REQUIREMENT_SOURCE_INVALID", "请选择有效的需求依据；新增需求请上传包含详细需求的 PDF 报价单");
   if (uploaded) assert(input.amountConfirmed === true, 422, "UPLOADED_QUOTE_AMOUNT_CONFIRM_REQUIRED", "请确认登记的含税总额与报价原文件一致");
   requireCurrentQuoteManager(db, version.customer_id);
   assert(db.prepare(`SELECT 1 FROM users WHERE role = 'MANAGER' AND position_code = 'GENERAL_MANAGER' AND is_active = 1 LIMIT 1`).get(), 409, "QUOTE_GENERAL_MANAGER_REQUIRED", "请先由管理员创建并启用综合部经理账号，再提交报价审批");
@@ -481,9 +513,13 @@ export function submitQuote(db, actor, versionId, input = {}) {
       snapshot.documentReview = { ...review, manualConfirmed: review.inspectionMode === "AUTO_FIXED_FIELDS" ? false : review.reviewCount > 0,
         confirmedBy: review.inspectionMode === "AUTO_FIXED_FIELDS" ? null : actor.id, confirmedAt: review.inspectionMode === "AUTO_FIXED_FIELDS" ? null : timestamp };
     }
+    snapshot.requirementSource = requirementSource;
+    snapshot.surveyReview = requirementSource === "QUOTE_DOCUMENT" ? null
+      : requireQuoteSurveyReview(db, actor, version.customer_id, version.project_id, input);
     const snapshotJson = JSON.stringify(snapshot);
-    db.prepare(`UPDATE quote_versions SET status = 'PENDING_MANAGER', approval_stage = 'MANAGER', snapshot_json = ?, snapshot_hash = ?, submitted_at = ?, locked_at = ? WHERE id = ?`)
-      .run(snapshotJson, sha256(snapshotJson), timestamp, timestamp, versionId);
+    const changed = db.prepare(`UPDATE quote_versions SET status = 'PENDING_MANAGER', approval_stage = 'MANAGER', snapshot_json = ?, snapshot_hash = ?, submitted_at = ?, submitted_by = ?, locked_at = ? WHERE id = ? AND status = 'DRAFT' AND draft_etag = ?`)
+      .run(snapshotJson, sha256(snapshotJson), timestamp, actor.id, timestamp, versionId, version.draft_etag);
+    assert(changed.changes === 1, 409, "QUOTE_DRAFT_CHANGED", "报价已变化，请刷新后重试");
     audit(db, { actorId: actor.id, action: "QUOTE_SUBMITTED", entityType: "QUOTE_VERSION", entityId: versionId, summary: { revision: version.revision, snapshotHash: sha256(snapshotJson) } });
   })();
   return getQuoteVersion(db, actor, versionId);
@@ -533,6 +569,99 @@ export function createApprovedQuoteRevision(db, actor, versionId, { reason } = {
       summary: { previousVersionId: version.id, revision: nextRevision, reason: reason.trim() }
     });
   })();
+  return getQuoteVersion(db, actor, successorId);
+}
+
+function requirePriceAdjustmentVersion(db, actor, versionId, amountCents) {
+  const { version } = readVersionBundle(db, versionId);
+  assert(canViewVersion(actor, version.owner_id), 404, "QUOTE_VERSION_NOT_FOUND", "报价版本不存在或当前账号无权访问");
+  assert(actor.role === ROLES.ADMIN || (actor.role === ROLES.PRESALES && version.owner_id === actor.id),
+    403, "QUOTE_REVISION_FORBIDDEN", "仅客户当前负责人或管理员可以调整报价");
+  assert(version.current_version_id === versionId, 409, "QUOTE_VERSION_NOT_CURRENT", "报价已更新，请刷新后再调整价格");
+  assert(version.status === QUOTE_STATUSES.APPROVED,
+    409, "QUOTE_PRICE_ADJUSTMENT_SOURCE_INVALID", "请从已终审或调价已生效的报价发起调整");
+  assert(amountCents !== version.final_discount_cents, 422, "QUOTE_PRICE_UNCHANGED", "请填写与当前报价不同的最终含税价");
+  return version;
+}
+
+export async function applyQuotePriceAdjustment(db, config, actor, versionId, input, file) {
+  const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
+  assert(reason && reason.length <= 500, 400, "QUOTE_PRICE_ADJUSTMENT_REASON_REQUIRED", "请填写调价原因，最多 500 个字");
+  const amount = String(input?.amountCents ?? "").trim();
+  const amountCents = Number(amount);
+  assert(/^\d+$/.test(amount) && Number.isSafeInteger(amountCents) && amountCents > 0,
+    400, "QUOTE_AMOUNT_INVALID", "请填写大于零的最终含税价");
+  requirePriceAdjustmentVersion(db, actor, versionId, amountCents);
+  assert(file, 400, "QUOTE_PRICE_ADJUSTMENT_PDF_REQUIRED", "请上传调价后的新版 PDF");
+  const format = await validateQuoteAttachmentFormat(file, ".pdf");
+  const digest = sha256(file.buffer);
+  const successorId = randomUUID();
+  let stored;
+  try {
+    db.transaction(() => {
+      const version = requirePriceAdjustmentVersion(db, actor, versionId, amountCents);
+      assert(version.snapshot_json && sha256(version.snapshot_json) === version.snapshot_hash,
+        409, "QUOTE_SNAPSHOT_INVALID", "当前报价版本的锁定记录无法确认");
+      const previous = JSON.parse(version.snapshot_json);
+      const approvedVersionId = previous.priceAdjustment?.approvedVersionId || previous.commercialDiscount?.approvedVersionId || version.id;
+      const approved = db.prepare(`
+        SELECT 1 FROM quote_versions v JOIN quote_approvals a ON a.quote_version_id = v.id
+        WHERE v.id = ? AND v.quote_id = ? AND v.status = 'APPROVED' AND a.stage = 'VP' AND a.decision = 'APPROVED'
+      `).get(approvedVersionId, version.quote_id);
+      const previousPdf = previous.attachments?.find(item => !item.targetKey && item.mimeType === "application/pdf");
+      const metadata = JSON.parse(version.metadata_json || "{}");
+      assert(approved, 409, "QUOTE_PRICE_ADJUSTMENT_SOURCE_INVALID", "当前报价缺少原终审记录");
+      if (metadata.sourceKind === "UPLOADED") {
+        assert(previousPdf?.sha256, 409, "QUOTE_PRICE_ADJUSTMENT_SOURCE_INVALID", "当前报价缺少锁定的 PDF");
+      }
+      assert(digest !== previousPdf?.sha256, 422, "QUOTE_PRICE_ADJUSTMENT_PDF_UNCHANGED", "请上传调价后的新版 PDF，所选文件与当前版本相同");
+
+      const binding = inspectQuoteBinding(format.quotePdfParsed, {
+        customerName: version.customer_name, customerShortName: version.customer_short_name, amountCents
+      });
+      requireMatchingQuoteBinding(binding);
+      requireFixedQuoteFields(binding.fixedFields);
+      requireQuoteBindingReview(binding);
+
+      const timestamp = nowIso();
+      const priceAdjustment = {
+        approvedVersionId, previousVersionId: versionId, previousAmountCents: version.final_discount_cents,
+        amountCents, reason, operator: { id: actor.id, displayName: actor.displayName }, effectiveAt: timestamp
+      };
+      // APPROVED keeps this version locked and eligible for use. The snapshot records how it became effective.
+      db.prepare(`
+        INSERT INTO quote_versions (id, quote_id, revision, status, notes, metadata_json, subtotal_taxed_cents, final_discount_cents, locked_at, created_by, created_at)
+        VALUES (?, ?, ?, 'APPROVED', ?, ?, ?, ?, ?, ?, ?)
+      `).run(successorId, version.quote_id, version.revision + 1, version.notes, JSON.stringify({ ...metadata, sourceKind: "UPLOADED" }),
+        amountCents, amountCents, timestamp, actor.id, timestamp);
+      stored = storeManagedBuffer(config, { directory: "attachments", extension: format.extension, buffer: file.buffer });
+      const target = { targetType: "QUOTE_VERSION", targetId: successorId };
+      insertAttachmentVersion(db, actor, { ...target, customerId: version.customer_id, file, format, stored, revision: 1 });
+      const attachments = freezeAttachments(db, { snapshotKind: "QUOTE_SUBMISSION", snapshotOwnerId: successorId, customerId: version.customer_id, targets: [target] });
+      const primary = attachments[0];
+      const snapshotJson = JSON.stringify({
+        ...makeContentSnapshot(db, successorId, attachments),
+        approvalWorkflow: [],
+        surveyReview: previous.surveyReview || null,
+        requirementSource: previous.requirementSource || null,
+        uploadedSource: {
+          attachmentId: primary.attachmentId, attachmentVersionId: primary.attachmentVersionId, sha256: primary.sha256,
+          recordedAmountCents: amountCents, confirmedAmountCents: null, amountVerification: "NOT_CHECKED", confirmedBy: null, confirmedAt: null
+        },
+        priceAdjustment
+      });
+      const snapshotHash = sha256(snapshotJson);
+      db.prepare("UPDATE quote_versions SET snapshot_json = ?, snapshot_hash = ? WHERE id = ?").run(snapshotJson, snapshotHash, successorId);
+      const changed = db.prepare("UPDATE quotes SET current_version_id = ? WHERE id = ? AND current_version_id = ?")
+        .run(successorId, version.quote_id, versionId);
+      assert(changed.changes === 1, 409, "QUOTE_VERSION_NOT_CURRENT", "报价已更新，请刷新后再调整价格");
+      audit(db, { actorId: actor.id, action: "QUOTE_PRICE_ADJUSTED", entityType: "QUOTE_VERSION", entityId: successorId,
+        summary: { ...priceAdjustment, snapshotHash } });
+    }).immediate();
+  } catch (error) {
+    if (stored) removeManagedFile(config, stored.storageKey);
+    throw error;
+  }
   return getQuoteVersion(db, actor, successorId);
 }
 
@@ -607,7 +736,8 @@ export function listPendingQuotes(db, actor) {
     SELECT qv.id, q.customer_id
     FROM quote_versions qv
     JOIN quotes q ON q.id = qv.quote_id
-    WHERE qv.status = ? AND COALESCE(qv.approval_stage, CASE WHEN qv.status = 'PENDING_MANAGER' THEN 'MANAGER' ELSE 'VP' END) = ?
+    JOIN customers c ON c.id = q.customer_id
+    WHERE q.deleted_at IS NULL AND c.deleted_at IS NULL AND qv.status = ? AND COALESCE(qv.approval_stage, CASE WHEN qv.status = 'PENDING_MANAGER' THEN 'MANAGER' ELSE 'VP' END) = ?
     ORDER BY qv.submitted_at
   `).all(status, approvalStage);
   return rows.filter(row => canApproveCustomerQuote(db, actor, row.customer_id, approvalStage))
@@ -617,13 +747,24 @@ export function listPendingQuotes(db, actor) {
 export function listQuotes(db, actor) {
   let rows;
   if (canReadAllCustomersAndQuotes(actor)) {
-    rows = db.prepare(`SELECT current_version_id AS id FROM quotes ORDER BY created_at DESC`).all();
+    rows = db.prepare(`SELECT q.current_version_id AS id FROM quotes q JOIN customers c ON c.id = q.customer_id WHERE q.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY q.created_at DESC`).all();
   } else if (actor.role === ROLES.PRESALES) {
     rows = db.prepare(`
       SELECT q.current_version_id AS id FROM quotes q
       JOIN customers c ON c.id = q.customer_id
-      WHERE c.owner_id = ? ORDER BY q.created_at DESC
+      WHERE c.owner_id = ? AND c.deleted_at IS NULL AND q.deleted_at IS NULL ORDER BY q.created_at DESC
     `).all(actor.id);
   } else rows = [];
   return rows.map(row => getQuoteVersion(db, actor, row.id));
+}
+
+export function deleteQuote(db, actor, quoteId) {
+  assert(actor.role === ROLES.ADMIN, 403, "QUOTE_DELETE_FORBIDDEN", "仅系统管理员可以删除报价单");
+  const current = db.prepare("SELECT id, customer_id, deleted_at FROM quotes WHERE id = ?").get(quoteId);
+  assert(current, 404, "QUOTE_NOT_FOUND", "报价单不存在");
+  if (current.deleted_at) return;
+  db.transaction(() => {
+    db.prepare("UPDATE quotes SET deleted_at = ?, deleted_by = ? WHERE id = ?").run(nowIso(), actor.id, quoteId);
+    audit(db, { actorId: actor.id, action: "QUOTE_DELETED", entityType: "QUOTE", entityId: quoteId, summary: { customerId: current.customer_id } });
+  })();
 }

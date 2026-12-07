@@ -415,7 +415,8 @@ export function updateContractDraft(db, actor, contractId, input) {
 
 function contractRow(db, contractId) {
   const row = db.prepare(`
-    SELECT c.*, customer.full_name AS customer_name, customer.status AS customer_status, project.name AS project_name,
+    SELECT c.*, customer.full_name AS customer_name, customer.status AS customer_status,
+      customer.relationship_status AS customer_relationship, project.name AS project_name, project.stage AS project_stage,
       template.version AS template_version, template.sha256 AS template_sha256,
       template.fixed_fingerprint AS template_fixed_fingerprint,
       notes_editor.display_name AS notes_updated_by_name
@@ -501,9 +502,9 @@ export function getContract(db, actor, contractId) {
     draftEtag: row.draft_etag,
     draftSavedAt: row.draft_saved_at,
     files,
-    customerStatusSuggestion: row.status === "SIGNED" && row.customer_status !== "合同签订完成" && canEdit ? {
+    customerStatusSuggestion: row.status === "SIGNED" && (row.customer_status !== "合同签订完成" || row.customer_relationship !== "DEAL" || row.project_stage !== "合同签订完成") && canEdit ? {
       targetStatus: "合同签订完成",
-      message: "建议将客户状态更新为合同签订完成",
+      message: "建议确认本项目已签约，并将客户合作关系设为已成交；其他项目阶段保持各自进度",
       requiresConfirmation: true
     } : null
   };
@@ -512,11 +513,11 @@ export function getContract(db, actor, contractId) {
 export function listContracts(db, actor) {
   let ids;
   if (actor.role === ROLES.ADMIN) {
-    ids = db.prepare(`SELECT id FROM contracts ORDER BY created_at DESC`).all();
+    ids = db.prepare(`SELECT c.id FROM contracts c JOIN customers customer ON customer.id = c.customer_id WHERE customer.deleted_at IS NULL ORDER BY c.created_at DESC`).all();
   } else if (actor.role === ROLES.PRESALES) {
-    ids = db.prepare(`SELECT c.id FROM contracts c JOIN customers customer ON customer.id = c.customer_id WHERE customer.owner_id = ? ORDER BY c.created_at DESC`).all(actor.id);
+    ids = db.prepare(`SELECT c.id FROM contracts c JOIN customers customer ON customer.id = c.customer_id WHERE customer.deleted_at IS NULL AND customer.owner_id = ? ORDER BY c.created_at DESC`).all(actor.id);
   } else if (actor.role === ROLES.MANAGER) {
-    ids = db.prepare(`SELECT c.id FROM contracts c JOIN customers customer ON customer.id = c.customer_id JOIN users owner ON owner.id = customer.owner_id WHERE owner.manager_id = ? ORDER BY c.created_at DESC`).all(actor.id);
+    ids = db.prepare(`SELECT c.id FROM contracts c JOIN customers customer ON customer.id = c.customer_id JOIN users owner ON owner.id = customer.owner_id WHERE customer.deleted_at IS NULL AND owner.manager_id = ? ORDER BY c.created_at DESC`).all(actor.id);
   } else {
     ids = [];
   }
@@ -721,9 +722,12 @@ export function confirmSignedContractCustomerStatus(db, actor, contractId, input
   requireContractEditor(db, actor, row.customer_id);
   assert(input.confirmed === true, 400, "CONTRACT_CUSTOMER_STATUS_CONFIRMATION_REQUIRED", "必须明确确认后才能更新客户状态");
   assert(row.status === "SIGNED", 409, "CONTRACT_NOT_SIGNED", "只有已签订合同可以建议更新客户状态");
-  if (row.customer_status === "合同签订完成") return getContract(db, actor, contractId);
+  if (row.customer_status === "合同签订完成" && row.customer_relationship === "DEAL" && row.project_stage === "合同签订完成") return getContract(db, actor, contractId);
   db.transaction(() => {
-    updateCustomer(db, actor, row.customer_id, { status: "合同签订完成" });
+    updateCustomer(db, actor, row.customer_id, { status: "合同签订完成", relationshipStatus: "DEAL" });
+    db.prepare("UPDATE projects SET stage = '合同签订完成' WHERE id = ?").run(row.project_id);
+    if (row.project_stage !== "合同签订完成") audit(db, { actorId: actor.id, action: "PROJECT_UPDATED", entityType: "PROJECT", entityId: row.project_id,
+      summary: { customerId: row.customer_id, before: { stage: row.project_stage }, after: { stage: "合同签订完成" }, contractId, confirmedByUser: true } });
     audit(db, {
       actorId: actor.id,
       action: "CONTRACT_CUSTOMER_STATUS_CONFIRMED",

@@ -5,6 +5,9 @@ storage/
 backups/
 restore-drills/
 coverage/
+/output/
+/outputs/
+/tmp/
 *.log
 .env
 .env.*

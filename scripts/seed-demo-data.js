@@ -17,7 +17,8 @@ import {
   generateContractDocument
 } from "../server/contract-service.js";
 import { resolveManagedPath } from "../server/file-service.js";
-import { calculateQuoteItems, createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { calculateQuoteItems, createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "./demo-survey-review.js";
 import { actOnReminder, createReminder } from "../server/reminder-service.js";
 import { completeSurvey, createSurvey, listSurveyTemplates } from "../server/survey-service.js";
 
@@ -31,7 +32,7 @@ const CONFIRMATION_FIELDS = [
 ];
 
 const ACCOUNT_DEFINITIONS = [
-  { key: "manager", username: "demo_manager", displayName: "演示-研发经理", role: "MANAGER", positionCode: "RND_MANAGER" },
+  { key: "manager", username: "demo_manager", displayName: "演示-研发部经理", role: "MANAGER", positionCode: "RND_MANAGER" },
   { key: "generalManager", username: "demo_general_manager", displayName: "演示-综合部经理", role: "MANAGER", positionCode: "GENERAL_MANAGER" },
   { key: "vp", username: "demo_vp", displayName: "演示-副总经理", role: "VP" },
   { key: "north", username: "demo_presales_north", displayName: "演示售前-华北", role: "PRESALES", regions: ["北京市", "天津市", "河北省"], homeCity: "北京市" },
@@ -60,12 +61,12 @@ const CUSTOMER_DEFINITIONS = [
   {
     key: "managerPending", owner: "south", fullName: "【演示】岭南食品工业有限公司", shortName: "演示-岭南食品", source: "演示-行业展会", customerType: "演示-新客户", registeredDaysAgo: 31,
     status: "方案&报价", needSummary: "希望覆盖配方、批次、生产执行和全流程质量追溯。", industry: "食品制造", province: "广东省", city: "佛山市", district: "顺德区",
-    summary: "报价已提交，等待研发经理审核。", nextAction: "跟进研发经理审核意见", method: "WECHAT", decisionRole: "采购负责人"
+    summary: "报价已提交，等待研发部经理审核。", nextAction: "跟进研发部经理审核意见", method: "WECHAT", decisionRole: "采购负责人"
   },
   {
     key: "vpPending", owner: "southwest", fullName: "【演示】蜀川汽车零部件有限公司", shortName: "演示-蜀川汽配", source: "演示-销售推荐", customerType: "演示-存量客户", registeredDaysAgo: 40,
     status: "方案&报价", needSummary: "现有 ERP 需对接 MES，实现工序防错、条码追溯和 OEE 分析。", industry: "汽车零部件", province: "四川省", city: "成都市", district: "龙泉驿区",
-    summary: "研发经理和综合部经理已审核通过，等待副总经理终审。", nextAction: "准备优惠依据供副总经理终审", method: "EMAIL", decisionRole: "商务决策人"
+    summary: "研发部经理和综合部经理已审核通过，等待副总经理终审。", nextAction: "准备优惠依据供副总经理终审", method: "EMAIL", decisionRole: "商务决策人"
   },
   {
     key: "contractDraft", owner: "north", fullName: "【演示】燕赵智能装备有限公司", shortName: "演示-燕赵装备", source: "演示-老客户转介绍", customerType: "演示-新客户", registeredDaysAgo: 52,
@@ -345,15 +346,15 @@ export async function seedDemoData({ db, config, admin }) {
 
   const quoteDraft = createQuote(db, records.quoteDraft.owner, quoteInput(records.quoteDraft, "DEMO-Q-001", { itemCount: 1, unitPriceCents: 1_800_000, discountCents: 0 }));
   const managerPending = createQuote(db, records.managerPending.owner, quoteInput(records.managerPending, "DEMO-Q-002", { itemCount: 2, unitPriceCents: 2_000_000, discountCents: 20_000 }));
-  submitQuote(db, records.managerPending.owner, managerPending.id);
+  submitDemoQuote(db, records.managerPending.owner, managerPending.id, {}, config);
   const vpPending = createQuote(db, records.vpPending.owner, quoteInput(records.vpPending, "DEMO-Q-003", { itemCount: 2, unitPriceCents: 2_500_000, discountCents: 50_000 }));
-  submitQuote(db, records.vpPending.owner, vpPending.id);
+  submitDemoQuote(db, records.vpPending.owner, vpPending.id, {}, config);
   decideQuote(db, accounts.manager, vpPending.id, { decision: "APPROVED", comment: "演示审批：范围与成本核对无误，同意提交副总终审。" });
   decideQuote(db, accounts.generalManager, vpPending.id, { decision: "APPROVED", comment: "演示审批：综合部复核商务条件无误，同意提交副总终审。" });
 
   async function approvedQuote(record, number, options) {
     const quote = createQuote(db, record.owner, quoteInput(record, number, options));
-    submitQuote(db, record.owner, quote.id);
+    submitDemoQuote(db, record.owner, quote.id, {}, config);
     decideQuote(db, accounts.manager, quote.id, { decision: "APPROVED", comment: "演示审批：部门负责人审核通过。" });
     decideQuote(db, accounts.generalManager, quote.id, { decision: "APPROVED", comment: "演示审批：综合部经理审核通过。" });
     decideQuote(db, accounts.vp, quote.id, { decision: "APPROVED", comment: "演示审批：副总经理终审通过。" });
@@ -365,7 +366,7 @@ export async function seedDemoData({ db, config, admin }) {
   const signedQuote = await approvedQuote(records.signed, "DEMO-Q-006", { itemCount: 3, unitPriceCents: 5_000_000, discountCents: 900_000 });
 
   const returnedQuote = createQuote(db, records.lost.owner, quoteInput(records.lost, "DEMO-Q-007", { itemCount: 1, unitPriceCents: 2_200_000, discountCents: 20_000 }));
-  submitQuote(db, records.lost.owner, returnedQuote.id);
+  submitDemoQuote(db, records.lost.owner, returnedQuote.id, {}, config);
   decideQuote(db, accounts.manager, returnedQuote.id, { decision: "REJECTED", comment: "演示退回：报价范围和商务依据需要重新核对。" });
 
   createContractDraft(db, records.contractDraft.owner, contractInput(records.contractDraft, contractDraftQuote, readiness.template.id, "DEMO-HT-001", { confirmed: false }));

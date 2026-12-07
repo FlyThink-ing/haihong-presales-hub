@@ -57,8 +57,11 @@ CREATE TABLE IF NOT EXISTS customers (
   customer_type TEXT,
   registered_on TEXT,
   status TEXT NOT NULL CHECK (status IN ('初期接洽','现场调研','方案&报价','报价完成&商务洽谈','合同签订完成','丢标','中止')),
+  relationship_status TEXT NOT NULL DEFAULT 'POTENTIAL' CHECK (relationship_status IN ('POTENTIAL','DEAL')),
   need_summary TEXT NOT NULL,
   industry TEXT,
+  industries_json TEXT,
+  customer_group TEXT,
   province TEXT,
   city TEXT,
   district TEXT,
@@ -71,6 +74,8 @@ CREATE TABLE IF NOT EXISTS customers (
   summary TEXT,
   notes TEXT,
   owner_id TEXT NOT NULL REFERENCES users(id),
+  deleted_at TEXT,
+  deleted_by TEXT REFERENCES users(id),
   created_by TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -100,6 +105,7 @@ CREATE TABLE IF NOT EXISTS followups (
   id TEXT PRIMARY KEY,
   customer_id TEXT NOT NULL REFERENCES customers(id),
   project_id TEXT REFERENCES projects(id),
+  followup_scope TEXT CHECK (followup_scope IS NULL OR followup_scope IN ('PROJECT','CUSTOMER')),
   contact_id TEXT REFERENCES contacts(id),
   method TEXT NOT NULL CHECK (method IN ('PHONE','WECHAT','ONSITE','ONLINE','MEETING','EMAIL','OTHER')),
   occurred_at TEXT NOT NULL,
@@ -133,6 +139,13 @@ CREATE TABLE IF NOT EXISTS customer_collaborators (
   PRIMARY KEY (customer_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS customer_stars (
+  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (customer_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS customer_transfers (
   id TEXT PRIMARY KEY,
   customer_id TEXT NOT NULL REFERENCES customers(id),
@@ -148,9 +161,12 @@ CREATE TABLE IF NOT EXISTS projects (
   customer_id TEXT NOT NULL REFERENCES customers(id),
   name TEXT NOT NULL,
   summary TEXT,
+  stage TEXT CHECK (stage IS NULL OR stage IN ('初期接洽','现场调研','方案&报价','报价完成&商务洽谈','合同签订完成','丢标','中止')),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
   created_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS projects_customer_idx ON projects(customer_id);
 
 CREATE TABLE IF NOT EXISTS survey_templates (
   id TEXT PRIMARY KEY,
@@ -200,6 +216,45 @@ CREATE TABLE IF NOT EXISTS survey_revisions (
   UNIQUE (survey_id, revision)
 );
 
+CREATE TABLE IF NOT EXISTS survey_records (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES customers(id),
+  project_id TEXT REFERENCES projects(id),
+  surveyed_on TEXT NOT NULL,
+  title TEXT NOT NULL,
+  conclusion TEXT NOT NULL,
+  pending_items TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  request_key TEXT,
+  request_digest TEXT,
+  UNIQUE (created_by, request_key)
+);
+
+CREATE INDEX IF NOT EXISTS survey_records_customer_idx ON survey_records(customer_id, surveyed_on DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS survey_feasibility_reviews (
+  id TEXT PRIMARY KEY,
+  survey_record_id TEXT NOT NULL REFERENCES survey_records(id),
+  requested_scope TEXT NOT NULL,
+  record_snapshot_json TEXT NOT NULL,
+  submitted_by TEXT NOT NULL REFERENCES users(id),
+  assigned_reviewer_id TEXT NOT NULL REFERENCES users(id),
+  submitted_at TEXT NOT NULL,
+  result TEXT CHECK (result IN ('FEASIBLE','CONDITIONAL','NOT_FEASIBLE')),
+  reason TEXT,
+  conditions TEXT,
+  risks TEXT,
+  person_days_hundredths INTEGER CHECK (person_days_hundredths >= 0),
+  decided_by TEXT REFERENCES users(id),
+  decided_at TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS survey_feasibility_pending_idx ON survey_feasibility_reviews(survey_record_id) WHERE result IS NULL;
+CREATE INDEX IF NOT EXISTS survey_feasibility_history_idx ON survey_feasibility_reviews(survey_record_id, submitted_at DESC);
+
 CREATE TABLE IF NOT EXISTS sop_documents (
   id TEXT PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
@@ -245,7 +300,7 @@ CREATE INDEX IF NOT EXISTS stored_files_entity_idx ON stored_files(entity_type, 
 CREATE TABLE IF NOT EXISTS business_attachments (
   id TEXT PRIMARY KEY,
   customer_id TEXT NOT NULL REFERENCES customers(id),
-  target_type TEXT NOT NULL CHECK (target_type IN ('CUSTOMER','FOLLOWUP','SURVEY','SURVEY_QUESTION','QUOTE_VERSION')),
+  target_type TEXT NOT NULL CHECK (target_type IN ('CUSTOMER','FOLLOWUP','SURVEY','SURVEY_QUESTION','QUOTE_VERSION','SURVEY_RECORD')),
   target_id TEXT NOT NULL,
   target_key TEXT NOT NULL DEFAULT '',
   current_version_id TEXT,
@@ -276,7 +331,7 @@ CREATE INDEX IF NOT EXISTS business_attachment_versions_attachment_idx ON busine
 
 CREATE TABLE IF NOT EXISTS business_attachment_snapshots (
   id TEXT PRIMARY KEY,
-  snapshot_kind TEXT NOT NULL CHECK (snapshot_kind IN ('SURVEY_COMPLETION','QUOTE_SUBMISSION')),
+  snapshot_kind TEXT NOT NULL CHECK (snapshot_kind IN ('SURVEY_COMPLETION','QUOTE_SUBMISSION','SURVEY_FEASIBILITY')),
   snapshot_owner_id TEXT NOT NULL,
   customer_id TEXT NOT NULL REFERENCES customers(id),
   attachment_id TEXT NOT NULL REFERENCES business_attachments(id),
@@ -557,6 +612,8 @@ CREATE INDEX IF NOT EXISTS quote_handoffs_version_idx ON quote_manager_handoffs(
 
 CREATE TABLE IF NOT EXISTS quotes (
   id TEXT PRIMARY KEY,
+  deleted_at TEXT,
+  deleted_by TEXT REFERENCES users(id),
   quote_number TEXT NOT NULL UNIQUE,
   customer_id TEXT NOT NULL REFERENCES customers(id),
   project_id TEXT NOT NULL REFERENCES projects(id),
@@ -578,6 +635,7 @@ CREATE TABLE IF NOT EXISTS quote_versions (
   snapshot_json TEXT,
   snapshot_hash TEXT,
   submitted_at TEXT,
+  submitted_by TEXT REFERENCES users(id),
   locked_at TEXT,
   draft_etag INTEGER NOT NULL DEFAULT 0,
   draft_saved_at TEXT,
@@ -735,3 +793,109 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS audit_entity_idx ON audit_logs(entity_type, entity_id, created_at);
+
+CREATE TABLE IF NOT EXISTS template_center_maintainers (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  granted_by TEXT NOT NULL REFERENCES users(id),
+  granted_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS template_center_categories (
+  id TEXT PRIMARY KEY,
+  value TEXT NOT NULL UNIQUE,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  used_at TEXT,
+  created_by TEXT REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS template_center_templates (
+  id TEXT PRIMARY KEY,
+  system_key TEXT UNIQUE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  current_version_id TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  created_by TEXT REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS template_center_versions (
+  id TEXT PRIMARY KEY,
+  template_id TEXT NOT NULL REFERENCES template_center_templates(id),
+  version_number INTEGER NOT NULL CHECK (version_number > 0),
+  status TEXT NOT NULL CHECK (status IN ('DRAFT','PUBLISHED')),
+  change_note TEXT NOT NULL,
+  original_name TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+  sha256 TEXT NOT NULL,
+  uploaded_by TEXT REFERENCES users(id),
+  uploaded_at TEXT NOT NULL,
+  request_key TEXT,
+  request_digest TEXT,
+  published_by TEXT REFERENCES users(id),
+  published_at TEXT,
+  UNIQUE (template_id, version_number)
+);
+CREATE INDEX IF NOT EXISTS template_center_versions_template_idx ON template_center_versions(template_id, version_number);
+
+CREATE TABLE IF NOT EXISTS template_center_events (
+  id TEXT PRIMARY KEY,
+  template_id TEXT NOT NULL REFERENCES template_center_templates(id),
+  version_id TEXT REFERENCES template_center_versions(id),
+  actor_id TEXT REFERENCES users(id),
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS template_center_events_template_idx ON template_center_events(template_id, created_at);
+CREATE INDEX IF NOT EXISTS template_center_events_actor_idx ON template_center_events(actor_id, action, created_at);
+
+-- 上传合同审批独立于原有系统生成合同，保留原合同和归档记录。
+CREATE TABLE IF NOT EXISTS uploaded_contracts (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES customers(id),
+  project_id TEXT REFERENCES projects(id),
+  current_version_id TEXT NOT NULL,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS uploaded_contract_versions (
+  id TEXT PRIMARY KEY,
+  contract_id TEXT NOT NULL REFERENCES uploaded_contracts(id),
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  status TEXT NOT NULL CHECK (status IN ('DRAFT','PENDING','RETURNED','APPROVED')),
+  approval_stage TEXT CHECK (approval_stage IS NULL OR approval_stage IN ('MANAGER','GENERAL_MANAGER','VP')),
+  note TEXT NOT NULL DEFAULT '',
+  original_name TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+  sha256 TEXT NOT NULL,
+  snapshot_json TEXT,
+  snapshot_hash TEXT,
+  submitted_by TEXT REFERENCES users(id),
+  submitted_at TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  UNIQUE (contract_id, revision)
+);
+CREATE INDEX IF NOT EXISTS uploaded_contracts_customer_idx ON uploaded_contracts(customer_id, created_at);
+CREATE INDEX IF NOT EXISTS uploaded_contract_versions_contract_idx ON uploaded_contract_versions(contract_id, revision);
+
+CREATE TABLE IF NOT EXISTS uploaded_contract_approvals (
+  id TEXT PRIMARY KEY,
+  version_id TEXT NOT NULL REFERENCES uploaded_contract_versions(id),
+  stage TEXT NOT NULL CHECK (stage IN ('MANAGER','GENERAL_MANAGER','VP')),
+  decision TEXT NOT NULL CHECK (decision IN ('APPROVED','REJECTED')),
+  approver_id TEXT NOT NULL REFERENCES users(id),
+  comment TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (version_id, stage)
+);

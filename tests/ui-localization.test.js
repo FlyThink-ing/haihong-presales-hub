@@ -216,7 +216,7 @@ test("报价附件在报价单下方内嵌展示并区分审批快照", () => {
   assert.doesNotMatch(html, /<iframe|在新窗口查看/);
 });
 
-test("只显示报价单问题，转义文件内容并提示未核对金额", () => {
+test("报价提示保留客户及必填项问题，转义文件内容，不显示价格校验结果", () => {
   const { source } = loadLabels();
   const functions = ["escapeHtml", "quoteBindingPanel"].map(name => {
     const found = source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
@@ -229,12 +229,11 @@ test("只显示报价单问题，转义文件内容并提示未核对金额", ()
   let html = vm.runInContext("quoteBindingPanel(binding, { requireConfirmation: true })", context);
   assert.match(html, /&lt;script&gt;/); assert.doesNotMatch(html, /<script>/);
   assert.doesNotMatch(html, /uploaded-binding-confirm/);
-  context.binding = { hasMismatch: false, needsReview: true, customer: { status: "MATCH" }, amount: { status: "UNRECOGNIZED" } };
-  html = vm.runInContext("quoteBindingPanel(binding, { requireConfirmation: true })", context);
-  assert.match(html, /金额未核对/);
-  assert.match(html, /可继续上传和送审/);
-  assert.doesNotMatch(html, /报价单有待处理的问题/);
-  assert.doesNotMatch(html, /uploaded-binding-confirm|人工核对/);
+  assert.doesNotMatch(html, /含税总额不一致|金额未核对/);
+  for (const status of ["MISMATCH", "UNRECOGNIZED", "NOT_CHECKED"]) {
+    context.binding = { hasMismatch: status === "MISMATCH", needsReview: status === "UNRECOGNIZED", customer: { status: "MATCH" }, amount: { status } };
+    assert.equal(vm.runInContext("quoteBindingPanel(binding)", context), "");
+  }
   context.binding = { hasMismatch: false, needsReview: false, customer: { status: "MATCH" }, amount: { status: "MATCH" }, fixedFields: { issues: [] } };
   assert.equal(vm.runInContext("quoteBindingPanel(binding)", context), "");
   context.binding.fixedFields = { issues: [{ field: "开户行", message: "报价单中的开户行未填写，请补充后重新上传。" }], errorCount: 1 };
@@ -298,21 +297,40 @@ test("审批通过默认备注可修改，退回必须填写原因且切换时�
   assert.deepEqual(requests.at(-1), { decision: "APPROVED", comment: "通过" });
 });
 
+function approvalRenderers(source) {
+  return ["versionApprovalRows", "approvalRecordPanel"].map(name => {
+    const definition = source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`))?.[0];
+    assert.ok(definition);
+    return definition;
+  }).join("\n");
+}
+
 test("审批记录关联各版本报价，且不为无权限版本显示查看入口", () => {
   const { source } = loadLabels();
   const escape = source.match(/function escapeHtml\([\s\S]*?\n\}/)?.[0];
   const timeline = source.match(/function quoteApprovalTimeline\([\s\S]*?\n\}/)?.[0];
   assert.ok(escape && timeline);
-  const context = vm.createContext({ approvalStageLabels: { MANAGER: "研发经理" }, approvalDecisionLabels: { REJECTED: "退回", APPROVED: "通过" },
-    quoteStatusLabel: () => "未发送", formatTime: () => "虚构时间", displayEnum: (value, labels, fallback) => labels[value] || fallback });
-  vm.runInContext(`${escape}\n${timeline}`, context);
-  context.quote = { id: "current", versionLabel: "V4.0", status: "DRAFT", approvals: [], versionHistory: [
+  const context = vm.createContext({ approvalStageLabels: { MANAGER: "研发部经理" }, approvalDecisionLabels: { REJECTED: "退回", APPROVED: "通过" },
+    quoteStatusLabel: () => "未发送", formatTime: () => "虚构时间", formatMoney: cents => `¥${(cents / 100).toFixed(2)}`, displayEnum: (value, labels, fallback) => labels[value] || fallback });
+  vm.runInContext(`${escape}\n${approvalRenderers(source)}\n${timeline}`, context);
+  context.quote = { id: "current", versionLabel: "V4.0", status: "DRAFT", sourceKind: "UPLOADED", metadata: { researchContact: "虚构研发", researchCostCents: 123456, researchPersonDaysHundredths: 1250 }, approvals: [], versionHistory: [
     { id: "old", versionLabel: "V1.0", status: "MANAGER_RETURNED", canView: true, approvals: [{ stage: "MANAGER", decision: "REJECTED", approver: { displayName: "虚构审核人" }, comment: "请核价" }] },
     { id: "without-approval", versionLabel: "V2.0", status: "DRAFT", canView: true, approvals: [] },
     { id: "restricted", versionLabel: "V3.0", status: "MANAGER_RETURNED", canView: false, approvals: [{ stage: "MANAGER", decision: "REJECTED", approver: { displayName: "另一审核人" }, comment: "退回" }] }
   ] };
   const html = vm.runInContext("quoteApprovalTimeline(quote)", context);
   assert.match(html, /审批记录/);
+  assert.ok(html.indexOf('aria-label="研发信息"') < html.indexOf('class="quote-approval-panel"'));
+  assert.match(html, /虚构研发/);
+  assert.match(html, /¥1234\.56/);
+  assert.match(html, /研发人天/);
+  assert.match(html, /12\.5 人天/);
+  assert.ok(html.indexOf("研发对接人") < html.indexOf("研发人天"));
+  assert.ok(html.indexOf("研发人天") < html.indexOf("研发成本"));
+  const paper = source.match(/function quotePaperContent\([\s\S]*?\n\}/)?.[0];
+  context.quoteInlineAttachments = () => "PDF原件";
+  vm.runInContext(paper, context);
+  assert.equal(vm.runInContext("quotePaperContent(quote)", context), "PDF原件");
   assert.match(html, /data-quote-view="old"/);
   assert.match(html, /data-quote-view="without-approval"/);
   assert.match(html, /尚无审批/);
@@ -348,7 +366,7 @@ test("审批备注悬停显示全文并限制在视口内，历史报价按钮�
     window: { innerWidth: 330, innerHeight: 220 },
     clearTimeout
   });
-  vm.runInContext(`${escape}\n${timeline}\nlet quoteCommentHint = null; let quoteCommentHideTimer;\n${hide}\n${show}\n${hover}`, context);
+  vm.runInContext(`${escape}\n${approvalRenderers(source)}\n${timeline}\nlet quoteCommentHint = null; let quoteCommentHideTimer;\n${hide}\n${show}\n${hover}`, context);
   context.quote = { id: "current", versionLabel: "V2.0", status: "DRAFT", approvals: [], versionHistory: [
     { id: "old", versionLabel: "V1.0", status: "MANAGER_RETURNED", canView: true, approvals: [{ stage: "MANAGER", decision: "REJECTED", approver: { displayName: "虚构审核人" }, comment }] }
   ] };
@@ -378,9 +396,9 @@ test("查看报价时不提供当前版本的重复入口，其他历史版本�
   const escape = source.match(/function escapeHtml\([\s\S]*?\n\}/)?.[0];
   const timeline = source.match(/function quoteApprovalTimeline\([\s\S]*?\n\}/)?.[0];
   assert.ok(escape && timeline);
-  const context = vm.createContext({ approvalStageLabels: { MANAGER: "研发经理" }, approvalDecisionLabels: { REJECTED: "退回", APPROVED: "通过" },
+  const context = vm.createContext({ approvalStageLabels: { MANAGER: "研发部经理" }, approvalDecisionLabels: { REJECTED: "退回", APPROVED: "通过" },
     quoteStatusLabel: () => "未发送", formatTime: () => "虚构时间", displayEnum: (value, labels, fallback) => labels[value] || fallback });
-  vm.runInContext(`${escape}\n${timeline}`, context);
+  vm.runInContext(`${escape}\n${approvalRenderers(source)}\n${timeline}`, context);
   const approval = { stage: "MANAGER", decision: "REJECTED", approver: { displayName: "虚构审核人" }, comment: "请核价" };
   context.quote = { id: "v1", versionLabel: "V1.0", status: "MANAGER_RETURNED", approvals: [approval], versionHistory: [] };
   let html = vm.runInContext("quoteApprovalTimeline(quote)", context);
@@ -396,7 +414,95 @@ test("查看报价时不提供当前版本的重复入口，其他历史版本�
   html = vm.runInContext("quoteApprovalTimeline(quote, { showCurrentQuoteLink: true })", context);
   assert.match(html, /data-quote-view="v2"/);
   const revision = source.match(/async function openApprovedQuoteRevisionDialog\([\s\S]*?\n\}/)?.[0];
-  assert.match(revision, /quoteApprovalTimeline\(quote, \{ showCurrentQuoteLink: true \}\)/);
+  assert.match(revision, /quoteApprovalTimeline\(quote, \{ adjustmentDetailsOnly: true \}\)/);
+});
+
+test("调整价格直接显示研发信息和已有调价，报价详情仍保留技术评审及完整审批记录", async () => {
+  const { source } = loadLabels();
+  const names = ["escapeHtml", "quoteApprovalTimeline", "openApprovedQuoteRevisionDialog"];
+  const functions = names.map(name => {
+    const found = source.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`))?.[0];
+    assert.ok(found, name);
+    return found;
+  }).join("\n");
+  let dialog;
+  const context = vm.createContext({
+    approvalStageLabels: { MANAGER: "研发部经理" },
+    approvalDecisionLabels: { APPROVED: "通过" },
+    quoteStatusLabel: () => "调价已生效",
+    formatMoney: cents => `¥${(cents / 100).toFixed(2)}`,
+    formatTime: () => "虚构时间",
+    displayEnum: (value, labels, fallback) => labels[value] || fallback,
+    api: async () => context.quote,
+    openDialog: (title, html, options) => { dialog = { title, html, options }; },
+    encodeURIComponent
+  });
+  vm.runInContext(`${approvalRenderers(source)}\n${functions}`, context);
+  context.quote = {
+    id: "v2", versionLabel: "V2.0", status: "APPROVED", sourceKind: "UPLOADED", finalDiscountCents: 9000000,
+    metadata: { researchContact: "<研发>", researchPersonDaysHundredths: 1250, researchCostCents: 500000 },
+    surveyReview: { id: "review-1", result: "CONDITIONAL", requestedScope: "虚构技术范围", reviewerName: "虚构评审人", decidedAt: "2026-01-01", conditions: "虚构条件" },
+    canViewSurveyReview: true,
+    priceAdjustment: { previousAmountCents: 10000000, amountCents: 9000000, reason: "<虚构调价原因>", operator: { displayName: "虚构经办人" }, effectiveAt: "2026-01-02" },
+    approvals: [], versionHistory: [{ id: "v1", versionLabel: "V1.0", status: "APPROVED", approvals: [{ stage: "MANAGER", decision: "APPROVED", approver: { displayName: "虚构审核人" }, comment: "原审批意见" }] }]
+  };
+  await vm.runInContext('openApprovedQuoteRevisionDialog("v2")', context);
+  assert.equal(dialog.title, "调整价格");
+  assert.match(dialog.html, /研发对接人[\s\S]*&lt;研发&gt;[\s\S]*研发人天[\s\S]*12\.5 人天[\s\S]*研发成本[\s\S]*¥5000\.00/);
+  assert.match(dialog.html, /调价 · ¥100000\.00 → ¥90000\.00[\s\S]*&lt;虚构调价原因&gt;[\s\S]*虚构经办人/);
+  assert.doesNotMatch(dialog.html, /<details>|送审引用的技术评审|虚构技术范围|quote-approval-records|原审批意见/);
+  assert.equal(dialog.options.submitLabel, "保存");
+  const full = vm.runInContext("quoteApprovalTimeline(quote)", context);
+  assert.match(full, /送审引用的技术评审[\s\S]*虚构技术范围/);
+  assert.match(full, /<h2>技术评审<\/h2>[\s\S]*有条件可行/);
+  assert.match(full, /虚构评审人[\s\S]*虚构技术范围[\s\S]*虚构条件/);
+  assert.match(full, /data-survey-review-open="review-1"/);
+  assert.match(full, /查看技术评审/);
+  assert.match(full, /原审批意见/);
+  assert.match(full, /aria-label="研发信息"/);
+  assert.match(full, /aria-label="调价记录"/);
+  context.quote.canViewSurveyReview = false;
+  const restricted = vm.runInContext("quoteApprovalTimeline(quote)", context);
+  assert.match(restricted, /无查看权限/);
+  assert.doesNotMatch(restricted, /data-survey-review-open="review-1"/);
+
+  context.quote.priceAdjustment = null;
+  await vm.runInContext('openApprovedQuoteRevisionDialog("v2")', context);
+  assert.match(dialog.html, /aria-label="研发信息"/);
+  assert.doesNotMatch(dialog.html, /aria-label="调价记录"|虚构调价原因|虚构技术范围/);
+  context.quote.sourceKind = "SYSTEM";
+  context.quote.metadata = { researchContact: "", researchPersonDaysHundredths: 0, researchCostCents: 0 };
+  await vm.runInContext('openApprovedQuoteRevisionDialog("v2")', context);
+  assert.match(dialog.html, /未填写[\s\S]*0 人天[\s\S]*¥0\.00/);
+  context.quote.metadata = {};
+  await vm.runInContext('openApprovedQuoteRevisionDialog("v2")', context);
+  assert.doesNotMatch(dialog.html, /aria-label="研发信息"|aria-label="调价记录"/);
+});
+
+test("合同和调研评审复用审批记录表格，并可查看对应版本", () => {
+  const { source } = loadLabels();
+  const extract = name => source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`))?.[0];
+  const context = vm.createContext({
+    approvalStageLabels: { MANAGER: "研发部经理" }, approvalDecisionLabels: { REJECTED: "退回" }, surveyReviewLabels: { CONDITIONAL: "有条件可行" },
+    formatTime: value => value, displayEnum: (value, labels, fallback) => labels[value] || fallback
+  });
+  vm.runInContext([approvalRenderers(source), ...["escapeHtml", "uploadedContractStatusLabel", "uploadedContractTimeline", "surveyReviewTone", "surveyReviewHistory"].map(extract)].join("\n"), context);
+  const example = { stage: "MANAGER", decision: "REJECTED", approver: { displayName: "虚构研发经理" }, createdAt: "虚构审核时间", comment: "补充接口信息" };
+  context.contract = { id: "current", revision: 2, status: "DRAFT", history: [{ id: "old", revision: 1, approvals: [example] }] };
+  context.record = { id: "record", canEdit: true };
+  context.reviews = [{ id: "review", result: "CONDITIONAL", reviewer: { displayName: "虚构研发经理" }, requestedScope: "设备接入", reason: "补充接口信息", decidedAt: "虚构审核时间" }];
+  const contract = vm.runInContext("uploadedContractTimeline(contract)", context);
+  const survey = vm.runInContext("surveyReviewHistory(record, reviews)", context);
+  for (const panel of [contract, survey]) {
+    assert.match(panel, /class="quote-approval-panel"/);
+    assert.match(panel, /class="quote-approval-current"/);
+    assert.match(panel, /class="quote-approval-records"/);
+    assert.match(panel, /虚构研发经理[\s\S]*补充接口信息/);
+  }
+  assert.match(contract, /data-uploaded-contract-view="old"/);
+  assert.doesNotMatch(contract, /data-uploaded-contract-view="current"/);
+  assert.match(survey, /有条件可行[\s\S]*data-survey-review-open="review"/);
+  assert.match(vm.runInContext("surveyReviewHistory(record, [])", context), /调研尚未发起技术评审/);
 });
 
 test("重复点击查看报价时只打开一个弹窗，失败后仍可重试", async () => {

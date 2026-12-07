@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createContractDraft, preflightContract, summarizeContractBodyItems } from "../server/contract-service.js";
 import { nowIso } from "../server/database.js";
-import { calculateQuoteItems, createApprovedQuoteRevision, createQuote, decideQuote, getQuoteVersion, listPendingQuotes, listQuotes, submitQuote, updateQuoteDraft } from "../server/quote-service.js";
+import { calculateQuoteItems, createApprovedQuoteRevision, createQuote, decideQuote, getQuoteVersion, listPendingQuotes, listQuotes, updateQuoteDraft } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { sha256 } from "../server/security.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase } from "./test-utils.js";
 
@@ -51,7 +52,7 @@ test("异构终审报价在合同草稿预检阶段返回服务端拒绝结论",
     const input = sampleQuoteInput(customer.id, project.id, "HETERO-BODY");
     input.items[1] = { ...input.items[1], unit: "项" };
     const quote = createQuote(db, salesA, input);
-    submitQuote(db, salesA, quote.id);
+    submitDemoQuote(db, salesA, quote.id);
     decideQuote(db, manager, quote.id, { decision: "APPROVED", comment: "虚构一级同意" });
     decideQuote(db, generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部二审同意" });
     decideQuote(db, vp, quote.id, { decision: "APPROVED", comment: "虚构终审同意" });
@@ -71,12 +72,12 @@ test("异构终审报价在合同草稿预检阶段返回服务端拒绝结论",
   }
 });
 
-test("报价按研发经理、综合部经理和副总经理三级审批，快照完整且审批完成版本锁定", () => {
+test("报价按研发部经理、综合部经理和副总经理三级审批，快照完整且审批完成版本锁定", () => {
   const { db, manager, generalManager, vp, salesA } = setupBase();
   try {
     const { customer, project } = addCustomerAndProject(db, salesA, "审批");
     const draft = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "APPROVE"));
-    const submitted = submitQuote(db, salesA, draft.id);
+    const submitted = submitDemoQuote(db, salesA, draft.id);
     assert.equal(submitted.status, "PENDING_MANAGER");
     assert.deepEqual(submitted.approvalWorkflow, ["MANAGER", "GENERAL_MANAGER", "VP"]);
     assert.ok(submitted.snapshotHash);
@@ -102,7 +103,7 @@ test("报价按研发经理、综合部经理和副总经理三级审批，快�
     assert.deepEqual(approved.approvals.map(item => item.comment), ["虚构一级审批同意", "虚构综合部二审同意", "虚构终审同意"]);
     assert.ok(approved.approvals.every(item => item.createdAt));
     assert.equal(approved.lockedAt, submitted.lockedAt);
-    assert.throws(() => submitQuote(db, salesA, draft.id), error => error.code === "QUOTE_NOT_DRAFT");
+    assert.throws(() => submitDemoQuote(db, salesA, draft.id), error => error.code === "QUOTE_NOT_DRAFT");
     const snapshots = db.prepare(`SELECT snapshot_json, snapshot_hash FROM quote_approval_snapshots WHERE quote_version_id = ? ORDER BY created_at`).all(draft.id);
     assert.equal(snapshots.length, 3);
     const finalSnapshot = JSON.parse(snapshots.at(-1).snapshot_json);
@@ -123,7 +124,7 @@ test("升级前已提交的两级报价保持原审批链且不会伪造综合�
   try {
     const { customer, project } = addCustomerAndProject(db, salesA, "历史两级审批");
     const draft = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "LEGACY"));
-    submitQuote(db, salesA, draft.id);
+    submitDemoQuote(db, salesA, draft.id);
     const content = JSON.parse(db.prepare(`SELECT snapshot_json FROM quote_versions WHERE id = ?`).get(draft.id).snapshot_json);
     delete content.approvalWorkflow;
     const legacySnapshot = JSON.stringify(content);
@@ -172,7 +173,7 @@ test("客户联系人及电话可留空，旧规则误填的售前信息不进�
       const input = sampleQuoteInput(customer.id, project.id, `CONTACT-OPTIONAL-${index}`);
       input.metadata = entry.metadata;
       const draft = createQuote(db, salesA, input);
-      assert.equal(submitQuote(db, salesA, draft.id).status, "PENDING_MANAGER");
+      assert.equal(submitDemoQuote(db, salesA, draft.id).status, "PENDING_MANAGER");
       const stored = db.prepare(`SELECT snapshot_json, metadata_json FROM quote_versions WHERE id = ?`).get(draft.id);
       const snapshot = JSON.parse(stored.snapshot_json);
       assert.equal(snapshot.metadata.customerContactName, entry.expectedName);
@@ -189,7 +190,7 @@ test("报价退回保留旧版本并自动创建下一版草稿", () => {
   try {
     const { customer, project } = addCustomerAndProject(db, salesA, "退回");
     const draft = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "REJECT"));
-    submitQuote(db, salesA, draft.id);
+    submitDemoQuote(db, salesA, draft.id);
     const result = decideQuote(db, manager, draft.id, { decision: "REJECTED", comment: "虚构退回意见：补充分项说明" });
     assert.equal(result.decidedVersion.status, "MANAGER_RETURNED");
     assert.ok(result.successorVersionId);
@@ -207,8 +208,8 @@ test("已审批报价调价时创建新版本并完整保留原审批记录", ()
   try {
     const { customer, project } = addCustomerAndProject(db, salesA, "审批后调价");
     const draft = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "REVISE-APPROVED"));
-    submitQuote(db, salesA, draft.id);
-    decideQuote(db, manager, draft.id, { decision: "APPROVED", comment: "虚构研发经理通过" });
+    submitDemoQuote(db, salesA, draft.id);
+    decideQuote(db, manager, draft.id, { decision: "APPROVED", comment: "虚构研发部经理通过" });
     decideQuote(db, generalManager, draft.id, { decision: "APPROVED", comment: "虚构综合部经理通过" });
     decideQuote(db, vp, draft.id, { decision: "APPROVED", comment: "虚构副总经理通过" });
 
@@ -239,7 +240,7 @@ test("有优惠报价分别校验附件原合计、附件最终优惠价和合�
     const base = { contractNumber: `C-TEST-${randomUUID().slice(0, 8)}`, customerId: customer.id, projectId: project.id, quoteVersionId: draft.id, templateId, contractAmountCents: draft.finalDiscountCents, attachment: { subtotalCents: draft.subtotalTaxedCents, finalDiscountCents: draft.finalDiscountCents, items: draft.items } };
     assert.throws(() => preflightContract(db, salesA, base), error => error.code === "QUOTE_NOT_APPROVED");
 
-    submitQuote(db, salesA, draft.id);
+    submitDemoQuote(db, salesA, draft.id);
     decideQuote(db, manager, draft.id, { decision: "APPROVED", comment: "虚构一级同意" });
     decideQuote(db, generalManager, draft.id, { decision: "APPROVED", comment: "虚构综合部二审同意" });
     decideQuote(db, vp, draft.id, { decision: "APPROVED", comment: "虚构终审同意" });
@@ -278,7 +279,7 @@ test("无优惠报价的附件原合计、最终价和合同总价保持相等",
     const quoteInput = sampleQuoteInput(customer.id, project.id, "NO-DISCOUNT");
     quoteInput.finalDiscountCents = 12_720_000;
     const draft = createQuote(db, salesA, quoteInput);
-    submitQuote(db, salesA, draft.id);
+    submitDemoQuote(db, salesA, draft.id);
     decideQuote(db, manager, draft.id, { decision: "APPROVED", comment: "虚构一级同意" });
     decideQuote(db, generalManager, draft.id, { decision: "APPROVED", comment: "虚构综合部二审同意" });
     decideQuote(db, vp, draft.id, { decision: "APPROVED", comment: "虚构终审同意" });

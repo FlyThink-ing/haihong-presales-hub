@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { seedDemoSurveyReview } from "../scripts/demo-survey-review.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -156,16 +157,17 @@ test("上传报价送审直接展示原件和审批记录，不要求手动检�
     },
     openDialog: (title, html, options) => { dialog = { title, html, options }; },
     quoteReviewPanel, quoteBindingPanel: () => "",
+    quoteSurveyReviewSelector: () => "本次报价范围的技术评审", bindQuoteSurveyReviewSelector() {}, selectedQuoteSurveyReview: reviews => ({ surveyReviewId: reviews[0].id }),
     escapeHtml: value => String(value), quotePaperContent: () => "报价原文件", quoteHandoffSection: () => "", quoteVersionArchive: () => "", quoteApprovalTimeline: () => "", attachmentBlock: () => "", quoteUploadedWordSource: () => "",
     closeDialog() {}, showToast() {}, refreshQuoteContext: async () => {}
   });
   vm.runInContext(match[0], sandbox);
   sandbox.quote = { id: "quote-1", attachments: { items: [] } };
-  await vm.runInContext("openUploadedQuoteSubmitDialog(quote)", sandbox);
+  await vm.runInContext('openUploadedQuoteSubmitDialog(quote, [{ id: "approved-review" }])', sandbox);
   assert.match(dialog.html, /报价原文件/);
   assert.doesNotMatch(dialog.html, /主报价检查|uploaded-review-confirm|uploaded-quote-confirm/);
   await dialog.options.onSubmit();
-  assert.deepEqual(sent, {});
+  assert.deepEqual(sent, { surveyReviewId: "approved-review" });
 });
 
 test("范围选择使用已上传的版本，并在原弹窗展示新检查结果", async () => {
@@ -206,7 +208,7 @@ test("上传报价自动检查绑定当前文件和负责人，三级审批保�
   const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA, f.salesB, f.manager, f.generalManager, f.vp], { storagePath, dataMode: "TEST", launchProfile: "CORE" });
   t.after(async () => { await api.close(); f.db.close(); fs.rmSync(storagePath, { recursive: true, force: true }); });
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "校核");
-  const created = await api.request(f.salesA, "/api/uploaded-quotes", "POST", { customerId: customer.id, projectId: project.id, amountCents: 10000000 });
+  const created = await api.request(f.salesA, "/api/uploaded-quotes", "POST", { customerId: customer.id, projectId: project.id, amountCents: 10000000, researchContact: "虚构研发对接人", researchCostCents: 500000, researchPersonDaysHundredths: 1000 });
   const id = created.body.id, url = `/api/quote-versions/${id}`;
   const upload = (bytes, previous = null) => {
     const form = new FormData(); form.set("targetType", "QUOTE_VERSION"); form.set("targetId", id); form.set("requestKey", randomUUID());
@@ -229,8 +231,8 @@ test("上传报价自动检查绑定当前文件和负责人，三级审批保�
   assert.equal((await api.request(f.salesB, `${url}/document-review`)).body.review, null);
   assert.equal((await api.request(f.admin, transferUrl, "POST", { newOwnerId: f.salesA.id, reason: "虚构客户转回" })).status, 200);
   assert.equal((await api.request(f.salesA, `${url}/document-review`)).body.review, null);
-  const wrongAmount = await api.request(f.salesA, `/api/uploaded-quotes/${id}`, "PATCH", { amountCents: 9000000, expectedDraftEtag: firstBoundary.draftEtag });
-  assert.equal(wrongAmount.body.error.code, "QUOTE_BINDING_MISMATCH");
+  const changedAmount = await api.request(f.salesA, `/api/uploaded-quotes/${id}`, "PATCH", { amountCents: 9000000, expectedDraftEtag: firstBoundary.draftEtag });
+  assert.equal(changedAmount.status, 200);
   const invalid = await upload(quoteBindingPdfFixture({ customer: customer.fullName, omit: ["开户行"] }), first.body);
   assert.equal(invalid.body.error.code, "QUOTE_FIXED_FIELDS_REQUIRED");
   const correctedDoc = quoteBindingPdfFixture({ customer: customer.fullName, gross: "100000.00" });
@@ -238,10 +240,11 @@ test("上传报价自动检查绑定当前文件和负责人，三级审批保�
   assert.equal(corrected.status, 201);
   assert.equal((await api.request(f.salesA, `${url}/document-review`)).body.review, null);
   assert.equal((await run({ endIndex: firstBoundary.suggestedEndIndex, attachmentVersionId: firstBoundary.attachmentVersionId, draftEtag: firstBoundary.draftEtag })).status, 409);
-  const accepted = await api.request(f.salesA, `${url}/submit`, "POST", {});
+  const accepted = await api.request(f.salesA, `${url}/submit`, "POST", { surveyReviewId: seedDemoSurveyReview(f.db, f.salesA, customer.id) });
   assert.equal(accepted.status, 200);
   const approvedReview = await api.request(f.manager, `${url}/document-review`);
   assert.equal(approvedReview.body.review.inspectionMode, "AUTO_FIXED_FIELDS");
+  assert.equal(approvedReview.body.review.amountVerification, "NOT_CHECKED");
   assert.equal(approvedReview.body.review.manualConfirmed, false);
   assert.notEqual(approvedReview.body.review.id, oldReview.body.id);
   assert.equal((await api.request(f.salesB, `${url}/document-review`)).status, 404);
@@ -250,7 +253,7 @@ test("上传报价自动检查绑定当前文件和负责人，三级审批保�
   const approved = (await api.request(f.salesA, url)).body;
   assert.ok((await api.request(f.salesA, `/api/attachment-snapshots/${approved.attachments.items[0].id}/download`)).body.equals(correctedDoc));
   assert.ok((await api.request(f.salesA, `/api/attachments/${first.body.id}/download?versionId=${first.body.currentVersionId}`)).body.equals(firstDoc));
-  const newQuote = (await api.request(f.salesA, "/api/uploaded-quotes", "POST", { customerId: customer.id, projectId: project.id, amountCents: 10000000 })).body;
+  const newQuote = (await api.request(f.salesA, "/api/uploaded-quotes", "POST", { customerId: customer.id, projectId: project.id, amountCents: 10000000, researchContact: "虚构研发对接人", researchCostCents: 500000, researchPersonDaysHundredths: 1000 })).body;
   const excelForm = new FormData(); excelForm.set("targetType", "QUOTE_VERSION"); excelForm.set("targetId", newQuote.id); excelForm.set("requestKey", randomUUID());
   excelForm.set("file", new Blob([await excelQuote()]), "虚构报价.xlsx");
   assert.equal((await api.request(f.salesA, "/api/attachments/upload", "POST", excelForm)).body.error.code, "QUOTE_ATTACHMENT_FORMAT_INVALID");

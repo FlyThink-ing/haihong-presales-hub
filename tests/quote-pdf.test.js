@@ -76,16 +76,20 @@ test("主报价未识别邮箱时保留手动选择和人工确认", async () =>
   assert.ok(result.issues.some(issue => issue.code === "FIELD_报价人邮箱" && issue.severity === "REVIEW"));
 });
 
-test("标准总价后的硬件清单小计不会覆盖主报价，客户和含税总额单独比较", async () => {
+test("客户单独核对且价格不比较，历史表格解析仍隔离附件小计", async () => {
   const parsed = await parseQuoteDocument({ buffer: quoteBindingPdfFixture(), mimeType: "application/pdf" });
   const matching = inspectQuoteBinding(parsed, { customerName: "虚构客户有限公司", amountCents: 10000000 });
   assert.equal(matching.customer.status, "MATCH");
-  assert.equal(matching.amount.status, "MATCH");
+  assert.equal(matching.amount.status, "NOT_CHECKED");
+  const differentPrice = inspectQuoteBinding(parsed, { customerName: "虚构客户有限公司", amountCents: 20000000 });
+  assert.equal(differentPrice.hasMismatch, false);
+  assert.equal(differentPrice.needsReview, false);
+  assert.equal(differentPrice.amount.status, "NOT_CHECKED");
   const wrong = inspectQuoteBinding(parsed, { customerName: "另一个虚构客户有限公司", amountCents: 20000000 });
   assert.equal(wrong.customer.status, "MISMATCH");
-  assert.equal(wrong.amount.status, "MISMATCH");
+  assert.equal(wrong.amount.status, "NOT_CHECKED");
   assert.equal(wrong.hasMismatch, true);
-  assert.equal(wrong.amount.actualCents, 10000000);
+  assert.equal(wrong.amount.actualCents, null);
   const short = inspectQuoteBinding(parsed, { customerName: "其他全称有限公司", customerShortName: "虚构客户有限公司", amountCents: 10000000 });
   assert.equal(short.customer.status, "MATCH");
   const items = syntheticPages();

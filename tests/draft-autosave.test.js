@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createContractDraft, updateContractDraft } from "../server/contract-service.js";
 import { nowIso } from "../server/database.js";
-import { createQuote, decideQuote, submitQuote, updateQuoteDraft } from "../server/quote-service.js";
+import { createQuote, decideQuote, updateQuoteDraft } from "../server/quote-service.js";
+import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { createSurvey, updateSurvey } from "../server/survey-service.js";
 import { createDraftAutosave } from "../web/draft-autosave.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase } from "./test-utils.js";
@@ -62,7 +63,7 @@ test("合同自动保存文本但不自动保存人工确认勾选", () => {
   try {
     const { customer, project } = addCustomerAndProject(db, salesA, "合同自动保存");
     const quote = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "AUTO-CONTRACT"));
-    submitQuote(db, salesA, quote.id);
+    submitDemoQuote(db, salesA, quote.id);
     decideQuote(db, manager, quote.id, { decision: "APPROVED", comment: "虚构一级通过" });
     decideQuote(db, generalManager, quote.id, { decision: "APPROVED", comment: "虚构综合部二审通过" });
     decideQuote(db, vp, quote.id, { decision: "APPROVED", comment: "虚构终审通过" });

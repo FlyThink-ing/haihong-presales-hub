@@ -125,7 +125,7 @@ export function getFileMetadata(db, fileId) {
 function canDownload(db, actor, file) {
   // 通用业务附件必须经过关联/软删除/快照校验入口，不能用底层文件 ID 绕过。
   if (file.category === "BUSINESS_ATTACHMENT") return false;
-  if (actor.role === ROLES.ADMIN) return true;
+  if (actor.role === ROLES.ADMIN && !["CUSTOMER", "SURVEY", "QUOTE_VERSION"].includes(file.entityType)) return true;
   if (file.entityType === "CUSTOMER") return canReadCustomer(db, actor, file.entityId);
   if (file.entityType === "IMPORT_JOB") {
     const visits = db.prepare(`
@@ -154,7 +154,8 @@ function canDownload(db, actor, file) {
     const row = db.prepare(`
       SELECT q.customer_id
       FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
-      WHERE qv.id = ?
+      JOIN customers c ON c.id = q.customer_id
+      WHERE qv.id = ? AND q.deleted_at IS NULL AND c.deleted_at IS NULL
     `).get(file.entityId);
     return Boolean(row && (canReadAllCustomersAndQuotes(actor) || canReadCustomer(db, actor, row.customer_id)));
   }

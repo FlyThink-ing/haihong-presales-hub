@@ -50,6 +50,7 @@ test("通用附件 HTTP 入口拒绝执行类伪装文件且不留下归档", as
   const { customer } = addCustomerAndProject(f.db, f.salesA, "格式");
   const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA], { storagePath });
   t.after(async () => { await api.close(); f.db.close(); fs.rmSync(storagePath, { recursive: true, force: true }); });
+  const existingFiles = fs.readdirSync(storagePath, { recursive: true }).sort();
   const form = new FormData();
   form.set("targetType", "CUSTOMER");
   form.set("targetId", customer.id);
@@ -58,5 +59,5 @@ test("通用附件 HTTP 入口拒绝执行类伪装文件且不留下归档", as
   const response = await api.request(f.salesA, "/api/attachments/upload", "POST", form);
   assert.equal(response.status, 415);
   assert.equal(f.db.prepare(`SELECT COUNT(*) AS count FROM stored_files WHERE category = 'BUSINESS_ATTACHMENT'`).get().count, 0);
-  assert.deepEqual(fs.readdirSync(storagePath), []);
+  assert.deepEqual(fs.readdirSync(storagePath, { recursive: true }).sort(), existingFiles);
 });

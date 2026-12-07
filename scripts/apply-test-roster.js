@@ -8,7 +8,9 @@ import { createUser, publicUser } from "../server/auth-service.js";
 import { loadConfig } from "../server/config.js";
 import { createDatabase, nowIso } from "../server/database.js";
 import { AppError } from "../server/domain.js";
-import { calculateQuoteItems, createQuote, decideQuote, submitQuote } from "../server/quote-service.js";
+import { removeManagedFile } from "../server/file-service.js";
+import { calculateQuoteItems, createQuote, decideQuote } from "../server/quote-service.js";
+import { submitDemoQuote } from "./demo-survey-review.js";
 
 export const TEST_ROSTER_VERSION = "provided-roster-v1";
 const TEST_ROSTER_MARKER = `TEST_ROSTER:${TEST_ROSTER_VERSION}`;
@@ -180,7 +182,7 @@ function rosterQuoteInput(actor, customer, project, quoteNumber, index) {
   };
 }
 
-function seedRosterQuoteFlow(db, accounts) {
+function seedRosterQuoteFlow(db, accounts, config) {
   const prefix = "TEST-ROSTER-Q-";
   const existing = db.prepare(`SELECT COUNT(*) AS count FROM quotes WHERE quote_number LIKE ?`).get(`${prefix}%`).count;
   if (existing === 6) return existing;
@@ -200,26 +202,26 @@ function seedRosterQuoteFlow(db, accounts) {
 
   make(records[0], 1);
   const pendingResearch = make(records[1], 2);
-  submitQuote(db, records[1].actor, pendingResearch.id);
+  submitDemoQuote(db, records[1].actor, pendingResearch.id, {}, config);
 
   const pendingGeneral = make(records[2], 3);
-  submitQuote(db, records[2].actor, pendingGeneral.id);
-  decideQuote(db, researchManager, pendingGeneral.id, { decision: "APPROVED", comment: "测试流程：研发经理一级审核通过。" });
+  submitDemoQuote(db, records[2].actor, pendingGeneral.id, {}, config);
+  decideQuote(db, researchManager, pendingGeneral.id, { decision: "APPROVED", comment: "测试流程：研发部经理一级审核通过。" });
 
   const pendingVicePresident = make(records[3], 4);
-  submitQuote(db, records[3].actor, pendingVicePresident.id);
-  decideQuote(db, researchManager, pendingVicePresident.id, { decision: "APPROVED", comment: "测试流程：研发经理一级审核通过。" });
+  submitDemoQuote(db, records[3].actor, pendingVicePresident.id, {}, config);
+  decideQuote(db, researchManager, pendingVicePresident.id, { decision: "APPROVED", comment: "测试流程：研发部经理一级审核通过。" });
   decideQuote(db, generalManager, pendingVicePresident.id, { decision: "APPROVED", comment: "测试流程：综合部经理二级审核通过。" });
 
   const approved = make(records[4], 5);
-  submitQuote(db, records[4].actor, approved.id);
-  decideQuote(db, researchManager, approved.id, { decision: "APPROVED", comment: "测试流程：研发经理一级审核通过。" });
+  submitDemoQuote(db, records[4].actor, approved.id, {}, config);
+  decideQuote(db, researchManager, approved.id, { decision: "APPROVED", comment: "测试流程：研发部经理一级审核通过。" });
   decideQuote(db, generalManager, approved.id, { decision: "APPROVED", comment: "测试流程：综合部经理二级审核通过。" });
   decideQuote(db, vicePresident, approved.id, { decision: "APPROVED", comment: "测试流程：副总经理终审通过。" });
 
   const returned = make(records[0], 6);
-  submitQuote(db, records[0].actor, returned.id);
-  decideQuote(db, researchManager, returned.id, { decision: "APPROVED", comment: "测试流程：研发经理一级审核通过。" });
+  submitDemoQuote(db, records[0].actor, returned.id, {}, config);
+  decideQuote(db, researchManager, returned.id, { decision: "APPROVED", comment: "测试流程：研发部经理一级审核通过。" });
   decideQuote(db, generalManager, returned.id, { decision: "REJECTED", comment: "测试退回：请重新核对优惠依据和实施范围。" });
   return 6;
 }
@@ -238,7 +240,7 @@ function resultSummary(db, accounts, changedReferences, rosterFlowQuotes) {
   };
 }
 
-export function applyTestRoster({ db, input, adminUsername = "admin", seedFlow = false }) {
+export function applyTestRoster({ db, config, input, adminUsername = "admin", seedFlow = false }) {
   const roster = normalizeRoster(input);
   const existingAdmin = readUser(db, adminUsername);
   ensure(existingAdmin?.role === "ADMIN" && existingAdmin.is_active, "TEST_ROSTER_ADMIN_INVALID", "指定管理员账号不存在、未启用或角色不正确");
@@ -252,7 +254,8 @@ export function applyTestRoster({ db, input, adminUsername = "admin", seedFlow =
     ...roster.filter(item => item.kind === "PRESALES").sort((a, b) => a.order - b.order)
   ];
 
-  return db.transaction(() => {
+  const createdSurveyFiles = [];
+  const apply = db.transaction(() => {
     const accounts = [];
     let managerId = null;
     for (const definition of ordered) {
@@ -277,9 +280,14 @@ export function applyTestRoster({ db, input, adminUsername = "admin", seedFlow =
         }
       });
     }
-    const rosterFlowQuotes = seedFlow ? seedRosterQuoteFlow(db, accounts) : db.prepare(`SELECT COUNT(*) AS count FROM quotes WHERE quote_number LIKE 'TEST-ROSTER-Q-%'`).get().count;
+    const rosterFlowQuotes = seedFlow ? seedRosterQuoteFlow(db, accounts, { ...config, createdSurveyFiles }) : db.prepare(`SELECT COUNT(*) AS count FROM quotes WHERE quote_number LIKE 'TEST-ROSTER-Q-%'`).get().count;
     return resultSummary(db, accounts, changedReferences, rosterFlowQuotes);
-  })();
+  });
+  try { return apply(); }
+  catch (error) {
+    for (const { storage, storageKey } of createdSurveyFiles) removeManagedFile(storage, storageKey);
+    throw error;
+  }
 }
 
 function readOneJsonLine() {
@@ -311,7 +319,7 @@ export async function main(argv = process.argv.slice(2)) {
   } else input = await readOneJsonLine();
   const db = createDatabase(config.databasePath);
   try {
-    const result = applyTestRoster({ db, input, adminUsername: option(argv, "--admin", "admin"), seedFlow: true });
+    const result = applyTestRoster({ db, config, input, adminUsername: option(argv, "--admin", "admin"), seedFlow: true });
     console.log("测试人员名单与演示流程已同步；未输出或保存任何明文密码。");
     console.log(JSON.stringify(result, null, 2));
   } finally {

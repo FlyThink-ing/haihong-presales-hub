@@ -6,14 +6,15 @@ import { validateAttachmentFormat } from "./attachment-format.js";
 import { nowIso } from "./database.js";
 import { AppError, assert, QUOTE_STATUSES, ROLES } from "./domain.js";
 import { removeManagedFile, resolveManagedPath, safeDownloadName, storeManagedBuffer } from "./file-service.js";
-import { canReadAllCustomersAndQuotes, canReadCustomer } from "./permissions.js";
+import { canReadAllCustomersAndQuotes, canReadCustomer, requireSurveyReviewAccess } from "./permissions.js";
 import { sha256 } from "./security.js";
 import { parseQuoteDocument } from "./quote-document-parser.js";
 import { inspectQuoteBinding, requireMatchingQuoteBinding, requireQuoteBindingReview } from "./quote-binding.js";
 import { requireFixedQuoteFields } from "./quote-fixed-check.js";
+import { quoteResearch } from "./quote-research.js";
 
-export const ATTACHMENT_TARGETS = Object.freeze(["CUSTOMER", "FOLLOWUP", "SURVEY", "SURVEY_QUESTION", "QUOTE_VERSION"]);
-export const ATTACHMENT_SNAPSHOT_KINDS = Object.freeze(["SURVEY_COMPLETION", "QUOTE_SUBMISSION"]);
+export const ATTACHMENT_TARGETS = Object.freeze(["CUSTOMER", "FOLLOWUP", "SURVEY", "SURVEY_QUESTION", "QUOTE_VERSION", "SURVEY_RECORD"]);
+export const ATTACHMENT_SNAPSHOT_KINDS = Object.freeze(["SURVEY_COMPLETION", "QUOTE_SUBMISSION", "SURVEY_FEASIBILITY"]);
 
 export async function validateQuoteAttachmentFormat(file, extension = ".docx") {
   if (file && Buffer.isBuffer(file.buffer)) {
@@ -22,6 +23,12 @@ export async function validateQuoteAttachmentFormat(file, extension = ".docx") {
   const result = await validateAttachmentFormat(file);
   if (extension === ".pdf") result.quotePdfParsed = await parseQuoteDocument({ buffer: file.buffer, mimeType: "application/pdf" });
   return result;
+}
+
+export function validateSurveyRecordAttachment(file) {
+  const extension = path.extname(String(file?.originalname || "")).toLowerCase();
+  assert([".docx", ".xlsx", ".pdf"].includes(extension), 415, "SURVEY_RECORD_ATTACHMENT_FORMAT_INVALID", "调研附件仅支持 Word（DOCX）、Excel（XLSX）或 PDF");
+  return validateAttachmentFormat(file);
 }
 
 function cleanKey(value, max = 200) {
@@ -33,11 +40,13 @@ function readTarget(db, targetType, targetId, targetKey = "") {
   assert(cleanKey(targetId), 400, "ATTACHMENT_TARGET_INVALID", "附件业务记录不能为空");
   let row;
   if (targetType === "CUSTOMER") {
-    row = db.prepare(`SELECT id, id AS customer_id, owner_id FROM customers WHERE id = ?`).get(targetId);
+    row = db.prepare(`SELECT id, id AS customer_id, owner_id FROM customers WHERE id = ? AND deleted_at IS NULL`).get(targetId);
   } else if (targetType === "FOLLOWUP") {
-    row = db.prepare(`SELECT f.id, f.customer_id, c.owner_id FROM followups f JOIN customers c ON c.id = f.customer_id WHERE f.id = ?`).get(targetId);
+    row = db.prepare(`SELECT f.id, f.customer_id, c.owner_id FROM followups f JOIN customers c ON c.id = f.customer_id WHERE f.id = ? AND c.deleted_at IS NULL`).get(targetId);
+  } else if (targetType === "SURVEY_RECORD") {
+    row = db.prepare(`SELECT r.id, r.customer_id, c.owner_id FROM survey_records r JOIN customers c ON c.id = r.customer_id WHERE r.id = ? AND c.deleted_at IS NULL`).get(targetId);
   } else if (targetType === "SURVEY" || targetType === "SURVEY_QUESTION") {
-    row = db.prepare(`SELECT s.id, s.customer_id, s.status, s.response_json, t.schema_json, c.owner_id FROM surveys s JOIN survey_templates t ON t.id = s.template_id JOIN customers c ON c.id = s.customer_id WHERE s.id = ?`).get(targetId);
+    row = db.prepare(`SELECT s.id, s.customer_id, s.status, s.response_json, t.schema_json, c.owner_id FROM surveys s JOIN survey_templates t ON t.id = s.template_id JOIN customers c ON c.id = s.customer_id WHERE s.id = ? AND c.deleted_at IS NULL`).get(targetId);
     if (row && targetType === "SURVEY_QUESTION") {
       const key = cleanKey(targetKey);
       const schema = JSON.parse(row.schema_json || "{}");
@@ -49,7 +58,7 @@ function readTarget(db, targetType, targetId, targetKey = "") {
       SELECT qv.id, qv.quote_id, qv.status, qv.approval_stage, qv.metadata_json, qv.draft_etag, qv.final_discount_cents,
         q.current_version_id, q.customer_id, c.owner_id, c.full_name, c.short_name
       FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id JOIN customers c ON c.id = q.customer_id
-      WHERE qv.id = ?
+      WHERE qv.id = ? AND q.deleted_at IS NULL AND c.deleted_at IS NULL
     `).get(targetId);
   }
   if (!row) throw new AppError(404, "ATTACHMENT_TARGET_NOT_FOUND", "业务记录不存在或当前账号无权访问");
@@ -188,15 +197,41 @@ function existingRequest(db, actor, requestKey, targetType, targetId, targetKey,
   return items[0];
 }
 
+// The caller has authorized the target, validated the file and owns the transaction.
+export function insertAttachmentVersion(db, actor, {
+  customerId, targetType, targetId, targetKey = "", attachment = null, revision = 1, requestKey = null, file, format, stored
+}) {
+  const timestamp = nowIso();
+  const attachmentId = attachment?.id || randomUUID();
+  const versionId = randomUUID();
+  const fileId = randomUUID();
+  if (!attachment) {
+    db.prepare(`INSERT INTO business_attachments (id, customer_id, target_type, target_id, target_key, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(attachmentId, customerId, targetType, targetId, targetKey, actor.id, timestamp, timestamp);
+  }
+  db.prepare(`INSERT INTO stored_files (id, entity_type, entity_id, category, original_name, storage_key, mime_type, size_bytes, sha256, uploaded_by, created_at) VALUES (?, 'CUSTOMER', ?, 'BUSINESS_ATTACHMENT', ?, ?, ?, ?, ?, ?, ?)`)
+    .run(fileId, customerId, safeDownloadName(file.originalname, `attachment${format.extension}`), stored.storageKey, format.mimeType, stored.sizeBytes, stored.sha256, actor.id, timestamp);
+  db.prepare(`INSERT INTO business_attachment_versions (id, attachment_id, revision, file_id, request_key, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(versionId, attachmentId, revision, fileId, requestKey, actor.id, timestamp);
+  const changed = db.prepare(`UPDATE business_attachments SET current_version_id = ?, updated_at = ? WHERE id = ? AND (? IS NULL OR current_version_id = ?)`)
+    .run(versionId, timestamp, attachmentId, attachment?.current_version_id || null, attachment?.current_version_id || null);
+  assert(changed.changes === 1, 409, "ATTACHMENT_VERSION_CHANGED", "附件已被他人更新，请刷新后重试");
+  audit(db, { actorId: actor.id, action: attachment ? "ATTACHMENT_VERSION_UPLOADED" : "ATTACHMENT_UPLOADED", entityType: "BUSINESS_ATTACHMENT", entityId: attachmentId, summary: { customerId, targetType, targetId, targetKey: targetKey || null, versionId, revision, fileId, sizeBytes: stored.sizeBytes, sha256: stored.sha256 } });
+  return attachmentId;
+}
+
 export async function uploadAttachment(db, config, actor, input, file) {
   const targetType = cleanKey(input.targetType);
   const targetId = cleanKey(input.targetId);
   const targetKey = targetType === "SURVEY_QUESTION" || targetType === "QUOTE_VERSION" ? cleanKey(input.targetKey) : "";
   const target = requireTargetWrite(db, actor, targetType, targetId, targetKey);
   const uploadedQuote = targetType === "QUOTE_VERSION" && JSON.parse(target.metadata_json || "{}").sourceKind === "UPLOADED";
+  const research = uploadedQuote ? quoteResearch(input, JSON.parse(target.metadata_json), { required: true }) : null;
   if (targetType === "QUOTE_VERSION") assert(targetKey === "" || (uploadedQuote && targetKey === "QUOTE_WORD"), 400, "ATTACHMENT_TARGET_INVALID", "报价文件类型无效");
   if (uploadedQuote && targetKey === "QUOTE_WORD") throw new AppError(415, "QUOTE_WORD_SOURCE_DISABLED", "报价单仅支持上传 PDF");
-  const format = await (targetType === "QUOTE_VERSION" ? validateQuoteAttachmentFormat(file, uploadedQuote && targetKey === "" ? ".pdf" : ".docx") : validateAttachmentFormat(file));
+  const format = await (targetType === "QUOTE_VERSION"
+    ? validateQuoteAttachmentFormat(file, uploadedQuote && targetKey === "" ? ".pdf" : ".docx")
+    : targetType === "SURVEY_RECORD" ? validateSurveyRecordAttachment(file) : validateAttachmentFormat(file));
   const primaryPdf = uploadedQuote && targetKey === "";
   let desiredAmount = target.final_discount_cents;
   let binding = null;
@@ -215,10 +250,15 @@ export async function uploadAttachment(db, config, actor, input, file) {
   const requestKey = cleanKey(input.requestKey, 100) || null;
   const duplicate = existingRequest(db, actor, requestKey, targetType, targetId, targetKey, digest);
   if (duplicate) {
+    if (research) {
+      const saved = quoteResearch(JSON.parse(target.metadata_json));
+      assert(saved.researchContact === research.researchContact && saved.researchCostCents === research.researchCostCents && saved.researchPersonDaysHundredths === research.researchPersonDaysHundredths,
+        409, "DRAFT_VERSION_CHANGED", "本次上传已保存，研发信息已变化，请重新打开后修改");
+    }
     if (primaryPdf) assert(target.final_discount_cents === desiredAmount, 409, "ATTACHMENT_REQUEST_CONFLICT", "本次上传请求与当前报价金额不一致，请重新选择文件");
     return duplicate;
   }
-  if (primaryPdf && input.amountCents !== undefined && input.amountCents !== "")
+  if (primaryPdf && ((input.amountCents !== undefined && input.amountCents !== "") || input.researchContact !== undefined || input.researchCostCents !== undefined || input.researchPersonDaysHundredths !== undefined))
     assert(Number(input.expectedDraftEtag) === target.draft_etag, 409, "DRAFT_VERSION_CHANGED", "报价已更新，请重新打开后修改");
   const replacingId = cleanKey(input.attachmentId) || null;
   let attachment;
@@ -231,40 +271,36 @@ export async function uploadAttachment(db, config, actor, input, file) {
   }
   const stored = storeManagedBuffer(config, { directory: "attachments", extension: format.extension, buffer: file.buffer });
   const timestamp = nowIso();
-  const attachmentId = attachment?.id || randomUUID();
-  const versionId = randomUUID();
-  const fileId = randomUUID();
+  let attachmentId;
   try {
     db.transaction(() => {
       const currentTarget = requireTargetWrite(db, actor, targetType, targetId, targetKey);
       assert(currentTarget.customer_id === target.customer_id, 409, "ATTACHMENT_TARGET_CHANGED", "业务记录已发生变化，请刷新后重试");
       if (primaryPdf) {
         assert(currentTarget.draft_etag === target.draft_etag && currentTarget.final_discount_cents === target.final_discount_cents && currentTarget.full_name === target.full_name && currentTarget.short_name === target.short_name, 409, "DRAFT_VERSION_CHANGED", "报价或客户资料已更新，请重新打开后修改");
-        if (desiredAmount !== currentTarget.final_discount_cents) {
-          const changedAmount = db.prepare(`UPDATE quote_versions SET subtotal_taxed_cents = ?, final_discount_cents = ?, draft_etag = draft_etag + 1, draft_saved_at = ? WHERE id = ? AND draft_etag = ?`).run(desiredAmount, desiredAmount, timestamp, targetId, target.draft_etag);
+        const priorMetadata = JSON.parse(currentTarget.metadata_json || "{}");
+        const researchChanged = research.researchContact !== priorMetadata.researchContact || research.researchCostCents !== priorMetadata.researchCostCents || research.researchPersonDaysHundredths !== priorMetadata.researchPersonDaysHundredths;
+        if (desiredAmount !== currentTarget.final_discount_cents || researchChanged) {
+          const changedAmount = db.prepare(`UPDATE quote_versions SET subtotal_taxed_cents = ?, final_discount_cents = ?, metadata_json = ?, draft_etag = draft_etag + 1, draft_saved_at = ? WHERE id = ? AND draft_etag = ?`).run(desiredAmount, desiredAmount, JSON.stringify({ ...priorMetadata, ...research }), timestamp, targetId, target.draft_etag);
           assert(changedAmount.changes === 1, 409, "DRAFT_VERSION_CHANGED", "报价已更新，请重新打开后修改");
-          audit(db, { actorId: actor.id, action: "UPLOADED_QUOTE_AMOUNT_UPDATED", entityType: "QUOTE_VERSION", entityId: targetId, summary: { previousAmountCents: currentTarget.final_discount_cents, amountCents: desiredAmount } });
+          if (desiredAmount !== currentTarget.final_discount_cents) audit(db, { actorId: actor.id, action: "UPLOADED_QUOTE_AMOUNT_UPDATED", entityType: "QUOTE_VERSION", entityId: targetId, summary: { previousAmountCents: currentTarget.final_discount_cents, amountCents: desiredAmount } });
+          if (researchChanged) audit(db, { actorId: actor.id, action: "QUOTE_RESEARCH_UPDATED", entityType: "QUOTE_VERSION", entityId: targetId, summary: { before: quoteResearch(priorMetadata), after: research } });
         }
       }
-      if (!attachment) {
-        if (uploadedQuote) assert(!db.prepare(`SELECT 1 FROM business_attachments WHERE target_type = 'QUOTE_VERSION' AND target_id = ? AND target_key = ? AND is_deleted = 0`).get(targetId, targetKey), 409, "QUOTE_ATTACHMENT_EXISTS", "该类型文件已上传，请使用替换操作");
-        db.prepare(`INSERT INTO business_attachments (id, customer_id, target_type, target_id, target_key, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(attachmentId, target.customer_id, targetType, targetId, targetKey, actor.id, timestamp, timestamp);
-      }
-      db.prepare(`INSERT INTO stored_files (id, entity_type, entity_id, category, original_name, storage_key, mime_type, size_bytes, sha256, uploaded_by, created_at) VALUES (?, 'CUSTOMER', ?, 'BUSINESS_ATTACHMENT', ?, ?, ?, ?, ?, ?, ?)`)
-        .run(fileId, target.customer_id, safeDownloadName(file.originalname, `attachment${format.extension}`), stored.storageKey, format.mimeType, stored.sizeBytes, stored.sha256, actor.id, timestamp);
-      db.prepare(`INSERT INTO business_attachment_versions (id, attachment_id, revision, file_id, request_key, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(versionId, attachmentId, revision, fileId, requestKey, actor.id, timestamp);
-      const changed = db.prepare(`UPDATE business_attachments SET current_version_id = ?, updated_at = ? WHERE id = ? AND (? IS NULL OR current_version_id = ?)`)
-        .run(versionId, timestamp, attachmentId, attachment?.current_version_id || null, attachment?.current_version_id || null);
-      assert(changed.changes === 1, 409, "ATTACHMENT_VERSION_CHANGED", "附件已被他人更新，请刷新后重试");
-      audit(db, { actorId: actor.id, action: attachment ? "ATTACHMENT_VERSION_UPLOADED" : "ATTACHMENT_UPLOADED", entityType: "BUSINESS_ATTACHMENT", entityId: attachmentId, summary: { customerId: target.customer_id, targetType, targetId, targetKey: targetKey || null, versionId, revision, fileId, sizeBytes: stored.sizeBytes, sha256: stored.sha256 } });
+      if (!attachment && uploadedQuote) assert(!db.prepare(`SELECT 1 FROM business_attachments WHERE target_type = 'QUOTE_VERSION' AND target_id = ? AND target_key = ? AND is_deleted = 0`).get(targetId, targetKey), 409, "QUOTE_ATTACHMENT_EXISTS", "该类型文件已上传，请使用替换操作");
+      attachmentId = insertAttachmentVersion(db, actor, { customerId: target.customer_id, targetType, targetId, targetKey, attachment, revision, requestKey, file, format, stored });
     })();
   } catch (error) {
     removeManagedFile(config, stored.storageKey);
     const raced = requestKey && existingRequest(db, actor, requestKey, targetType, targetId, targetKey, digest);
     if (raced) {
-      if (primaryPdf) assert(readTarget(db, targetType, targetId, targetKey).final_discount_cents === desiredAmount, 409, "ATTACHMENT_REQUEST_CONFLICT", "本次上传请求与当前报价金额不一致，请重新选择文件");
+      if (primaryPdf) {
+        const savedTarget = requireTargetWrite(db, actor, targetType, targetId, targetKey);
+        assert(savedTarget.final_discount_cents === desiredAmount, 409, "ATTACHMENT_REQUEST_CONFLICT", "本次上传请求与当前报价金额不一致，请重新选择文件");
+        const saved = quoteResearch(JSON.parse(savedTarget.metadata_json));
+        assert(saved.researchContact === research.researchContact && saved.researchCostCents === research.researchCostCents && saved.researchPersonDaysHundredths === research.researchPersonDaysHundredths,
+          409, "DRAFT_VERSION_CHANGED", "本次上传已保存，研发信息已变化，请重新打开后修改");
+      }
       return raced;
     }
     throw error;
@@ -278,12 +314,13 @@ export function deleteAttachment(db, actor, attachmentId, input = {}) {
   const row = db.prepare(`SELECT * FROM business_attachments WHERE id = ? AND is_deleted = 0`).get(attachmentId);
   if (!row) throw new AppError(404, "ATTACHMENT_NOT_FOUND", "附件不存在或已删除");
   requireTargetWrite(db, actor, row.target_type, row.target_id, row.target_key);
+  if (row.target_type === "SURVEY_RECORD") assert(input.expectedCurrentVersionId === row.current_version_id, 409, "ATTACHMENT_VERSION_CHANGED", "附件已更新，请刷新后重试");
   const reason = cleanKey(input.reason, 500);
   assert(reason, 400, "ATTACHMENT_DELETE_REASON_REQUIRED", "删除附件必须填写原因");
   const timestamp = nowIso();
   db.transaction(() => {
-    const changed = db.prepare(`UPDATE business_attachments SET is_deleted = 1, deleted_by = ?, deleted_at = ?, deletion_reason = ?, updated_at = ? WHERE id = ? AND is_deleted = 0`)
-      .run(actor.id, timestamp, reason, timestamp, attachmentId);
+    const changed = db.prepare(`UPDATE business_attachments SET is_deleted = 1, deleted_by = ?, deleted_at = ?, deletion_reason = ?, updated_at = ? WHERE id = ? AND is_deleted = 0 AND current_version_id IS ?`)
+      .run(actor.id, timestamp, reason, timestamp, attachmentId, row.current_version_id);
     assert(changed.changes === 1, 409, "ATTACHMENT_ALREADY_DELETED", "附件已被删除，请刷新");
     audit(db, { actorId: actor.id, action: "ATTACHMENT_DELETED", entityType: "BUSINESS_ATTACHMENT", entityId: attachmentId, summary: { customerId: row.customer_id, targetType: row.target_type, targetId: row.target_id, targetKey: row.target_key || null, reason } });
   })();
@@ -308,7 +345,7 @@ function getAttachmentFile(db, config, actor, attachmentId, versionId, action) {
   if (!version) throw new AppError(404, "ATTACHMENT_NOT_FOUND", "附件版本不存在或当前账号无权访问");
   const file = verifiedFile(db, config, version.file_id);
   audit(db, { actorId: actor.id, action, entityType: "BUSINESS_ATTACHMENT", entityId: attachmentId, summary: { versionId: version.id, fileId: file.id } });
-  return file;
+  return { ...file, attachmentVersionId: version.id, targetType: attachment.target_type };
 }
 
 export function getAttachmentDownload(db, config, actor, attachmentId, versionId = null) {
@@ -342,15 +379,13 @@ export function freezeAttachments(db, { snapshotKind, snapshotOwnerId, customerI
 
 export function listAttachmentSnapshot(db, actor, snapshotKind, snapshotOwnerId) {
   assert(ATTACHMENT_SNAPSHOT_KINDS.includes(snapshotKind), 400, "ATTACHMENT_SNAPSHOT_KIND_INVALID", "附件快照类型无效");
-  const first = db.prepare(`SELECT target_type, target_id, target_key FROM business_attachment_snapshots WHERE snapshot_kind = ? AND snapshot_owner_id = ? LIMIT 1`).get(snapshotKind, snapshotOwnerId);
-  if (!first) {
-    if (snapshotKind === "QUOTE_SUBMISSION") requireTargetRead(db, actor, "QUOTE_VERSION", snapshotOwnerId);
-    else requireTargetRead(db, actor, "SURVEY", snapshotOwnerId);
-    return [];
-  }
-  const permissionTarget = snapshotKind === "QUOTE_SUBMISSION" ? { type: "QUOTE_VERSION", id: snapshotOwnerId } : { type: "SURVEY", id: snapshotOwnerId };
-  requireTargetRead(db, actor, permissionTarget.type, permissionTarget.id);
+  requireSnapshotRead(db, actor, snapshotKind, snapshotOwnerId);
   return snapshotRows(db, snapshotKind, snapshotOwnerId);
+}
+
+function requireSnapshotRead(db, actor, kind, ownerId) {
+  if (kind === "SURVEY_FEASIBILITY") return requireSurveyReviewAccess(db, actor, ownerId);
+  return requireTargetRead(db, actor, kind === "QUOTE_SUBMISSION" ? "QUOTE_VERSION" : "SURVEY", ownerId);
 }
 
 function getAttachmentSnapshotFile(db, config, actor, snapshotId, action) {
@@ -360,12 +395,11 @@ function getAttachmentSnapshotFile(db, config, actor, snapshotId, action) {
     WHERE s.id = ?
   `).get(snapshotId);
   if (!row) throw new AppError(404, "ATTACHMENT_NOT_FOUND", "附件快照不存在或当前账号无权访问");
-  const permissionTarget = row.snapshot_kind === "QUOTE_SUBMISSION" ? { type: "QUOTE_VERSION", id: row.snapshot_owner_id } : { type: "SURVEY", id: row.snapshot_owner_id };
-  requireTargetRead(db, actor, permissionTarget.type, permissionTarget.id);
+  requireSnapshotRead(db, actor, row.snapshot_kind, row.snapshot_owner_id);
   const file = verifiedFile(db, config, row.file_id);
   assert(file.sizeBytes === row.size_bytes && file.sha256 === row.sha256, 409, "ATTACHMENT_SNAPSHOT_TAMPERED", "附件快照与归档文件不一致，禁止下载");
   audit(db, { actorId: actor.id, action, entityType: "BUSINESS_ATTACHMENT_SNAPSHOT", entityId: snapshotId, summary: { snapshotKind: row.snapshot_kind, snapshotOwnerId: row.snapshot_owner_id, attachmentVersionId: row.attachment_version_id } });
-  return file;
+  return { ...file, attachmentVersionId: row.attachment_version_id, targetType: row.target_type };
 }
 
 export function getAttachmentSnapshotDownload(db, config, actor, snapshotId) {
