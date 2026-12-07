@@ -10,6 +10,8 @@ import { Document, Packer, Paragraph } from "docx";
 import { createApp } from "../server/app.js";
 import { checkMainQuote } from "../server/quote-document-checks.js";
 import { parseQuoteDocument } from "../server/quote-document-parser.js";
+import { createTemplateCategory } from "../server/template-category-service.js";
+import { createTemplate } from "../server/template-center-service.js";
 import { CUSTOMER_DETAIL_TABS } from "../web/ui-policy.js";
 import { setupBase, startTestApi } from "./test-utils.js";
 
@@ -17,7 +19,7 @@ const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 const fixturePath = fileURLToPath(new URL("../server/templates/quote-template-v1.docx", import.meta.url));
 const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
 
-test("标准模板下载继承登录权限，并按原字节提供运维配置的 Word", async t => {
+test("新实例不自动导入模板，指定维护人上传后团队从模板中心下载", async t => {
   const f = setupBase();
   const actors = [f.admin, f.salesA, f.manager, f.vp];
   const storagePath = fs.mkdtempSync(path.join(os.tmpdir(), "hh-template-test-"));
@@ -35,12 +37,21 @@ test("标准模板下载继承登录权限，并按原字节提供运维配置�
   const withoutLogin = await fetch(`http://127.0.0.1:${anonymous.address().port}${route}`);
   assert.equal(withoutLogin.status, 401);
   const original = fs.readFileSync(fixturePath);
+  const empty = await api.request(f.admin, "/api/template-center/templates");
+  assert.deepEqual(empty.body.items, []);
+  assert.equal(Object.hasOwn(empty.body, "quoteTemplateMissing"), false);
+  createTemplateCategory(f.db, f.admin, { value: "报价类" });
+  const template = await createTemplate(f.db, config, f.admin, { name: "团队报价模板", category: "报价类", publishMode: "DIRECT" },
+    { originalname: "团队报价模板.docx", mimetype: mime, buffer: original });
   for (const actor of actors) {
-    const result = await api.request(actor, route);
+    const moved = await api.request(actor, route);
+    assert.equal(moved.status, 410);
+    assert.equal(moved.body.error.code, "QUOTE_TEMPLATE_MOVED");
+    const result = await api.request(actor, `/api/template-center/templates/${template.id}/download`);
     assert.equal(result.status, 200);
     assert.match(result.headers.get("content-type"), /wordprocessingml\.document/);
     assert.match(result.headers.get("content-disposition"), /^attachment/);
-    assert.match(decodeURIComponent(result.headers.get("content-disposition")), /软件报价单标准模板\.docx/);
+    assert.match(decodeURIComponent(result.headers.get("content-disposition")), /团队报价模板\.docx/);
     assert.equal(result.headers.get("cache-control"), "private, no-store");
     assert.ok(result.body.equals(original));
   }

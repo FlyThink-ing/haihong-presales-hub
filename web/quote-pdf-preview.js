@@ -2,7 +2,7 @@ const activePreviews = new WeakMap();
 let pdfLibrary;
 
 async function loadPdfLibrary() {
-  if (!pdfLibrary) pdfLibrary = import("/vendor/pdfjs/pdf.mjs");
+  if (!pdfLibrary) pdfLibrary = import("/vendor/pdfjs/legacy/pdf.mjs").catch(error => { pdfLibrary = undefined; throw error; });
   return pdfLibrary;
 }
 
@@ -14,7 +14,23 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
     activePreviews.set(host, state);
     const status = host.querySelector("[data-pdf-status]");
     const container = host.querySelector("[data-pdf-pages]");
-    const fail = () => { if (!state.stopped) status.textContent = "PDF 预览加载失败，请刷新页面重试。"; };
+    const showFallback = () => {
+      if (state.stopped || state.fallback) return;
+      const actions = host.ownerDocument.createElement("div");
+      actions.className = "quote-pdf-fallback";
+      const open = host.ownerDocument.createElement("a");
+      open.className = "button small"; open.textContent = "打开 PDF 原件";
+      open.href = host.dataset.pdfUrl; open.target = "_blank"; open.rel = "noopener noreferrer";
+      const download = host.ownerDocument.createElement("a");
+      download.className = "button small"; download.textContent = "下载 PDF";
+      download.href = host.dataset.pdfUrl; download.download = "";
+      actions.append(open, download); host.append(actions); state.fallback = actions;
+    };
+    const fail = () => {
+      if (state.stopped) return;
+      status.textContent = "PDF 预览暂时无法加载，可打开原件或下载查看。";
+      showFallback();
+    };
     const drain = () => {
       while (!state.stopped && state.running < 2 && state.queue.length) {
         const entry = state.queue.shift();
@@ -40,6 +56,7 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
           release(entry);
           if (error?.name !== "RenderingCancelledException" && !state.stopped) {
             entry.node.textContent = `第 ${entry.number} 页无法显示，请刷新页面重试。`;
+            showFallback();
           }
         }).finally(() => { entry.rendering = false; state.running--; drain(); });
       }
@@ -54,7 +71,7 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
     void (async () => {
       const pdfjs = await loadLibrary();
       if (state.stopped) return;
-      pdfjs.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/pdf.worker.mjs";
+      pdfjs.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/legacy/pdf.worker.mjs";
       state.task = pdfjs.getDocument({ url: host.dataset.pdfUrl, withCredentials: true, isEvalSupported: false, enableXfa: false, useWasm: false,
         disableRange: true, disableStream: true, cMapUrl: "/vendor/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/vendor/pdfjs/standard_fonts/" });
       state.document = await state.task.promise;
@@ -110,6 +127,7 @@ export function disposeInlinePdfViewers(root) {
     const state = activePreviews.get(host);
     if (!state) continue;
     state.stopped = true; state.observer?.disconnect();
+    state.fallback?.remove();
     for (const page of state.pages) {
       try { page.renderTask?.cancel(); } catch { /* The page may have just completed. */ }
       if (page.canvas) { page.canvas.width = 0; page.canvas.height = 0; }

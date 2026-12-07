@@ -35,6 +35,7 @@ test("PDF 原件在页面内逐页渲染，滚出范围释放画布，关闭弹�
     assert.equal(options.url, host.dataset.pdfUrl);
     assert.equal(options.isEvalSupported, false);
     assert.equal(options.enableXfa, false);
+    assert.equal(pdfjs.GlobalWorkerOptions.workerSrc, "/vendor/pdfjs/legacy/pdf.worker.mjs");
     assert.equal(container.children.length, 2);
     assert.ok(container.children[0].canvas.width > 0);
     const firstCanvas = container.children[0].canvas;
@@ -48,6 +49,27 @@ test("PDF 原件在页面内逐页渲染，滚出范围释放画布，关闭弹�
   } finally {
     globalThis.IntersectionObserver = previous;
   }
+});
+
+test("预览组件加载失败时保留权限受控的原件打开和下载入口，关闭后清理", async () => {
+  const status = { textContent: "" };
+  const container = {};
+  const host = { dataset: { pdfUrl: "/api/attachments/controlled-file/preview" },
+    ownerDocument: { createElement() { return { children: [], append(...nodes) { this.children.push(...nodes); }, remove() { this.removed = true; } }; } },
+    querySelector(selector) { return selector === "[data-pdf-status]" ? status : container; },
+    append(node) { this.fallback = node; } };
+  const root = { querySelectorAll: () => [host] };
+  initializeInlinePdfViewers(root, { loadLibrary: async () => { throw new TypeError("Unsupported browser capability"); } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(status.textContent, /可打开原件或下载查看/);
+  const [open, download] = host.fallback.children;
+  assert.equal(open.href, host.dataset.pdfUrl);
+  assert.equal(open.target, "_blank");
+  assert.equal(open.rel, "noopener noreferrer");
+  assert.equal(download.href, host.dataset.pdfUrl);
+  assert.equal(download.download, "");
+  disposeInlinePdfViewers(root);
+  assert.equal(host.fallback.removed, true);
 });
 
 test("调研 PDF 超过 100 页时分批加载，后续页面仍可查看", async () => {

@@ -523,6 +523,7 @@ td { padding: 12px; border-top: 1px solid #e5eaee; }
 .quote-inline-attachment-frame { display: block; width: 100%; height: min(62vh, 620px); border: 0; background: #fff; }
 .quote-pdf-preview { padding: 12px; background: #eef2f6; }
 .quote-pdf-status { display: block; padding: 4px 6px 12px; color: #65758a; font-size: 13px; }
+.quote-pdf-fallback { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .quote-pdf-pages { display: grid; gap: 12px; }
 .quote-pdf-more { display: block; margin: 12px auto 0; }
 .quote-pdf-page { display: grid; place-items: center; width: 100%; aspect-ratio: 210 / 297; background: #fff; color: #65758a; box-shadow: 0 1px 6px #1d35531a; }

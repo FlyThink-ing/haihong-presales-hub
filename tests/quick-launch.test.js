@@ -237,7 +237,7 @@ test("部署配置严格区分首发范围、数据模式和可信代理", () =>
   assert.throws(() => loadConfig({ HH_LAUNCH_PROFILE: "UNKNOWN" }, process.cwd()), /HH_LAUNCH_PROFILE/);
   assert.throws(() => loadConfig({ HH_DATA_MODE: "DEMO" }, process.cwd()), /HH_DATA_MODE/);
   assert.throws(() => loadConfig({ HH_TRUST_PROXY: "true" }, process.cwd()), /HH_TRUST_PROXY/);
-  assert.throws(() => loadConfig({ HH_QUOTE_STANDARD_TEMPLATE_PATH: "deployment.env" }), /必须指向 DOCX/);
+  assert.equal(Object.hasOwn(loadConfig({ HH_QUOTE_STANDARD_TEMPLATE_PATH: "deployment.env" }), "quoteStandardTemplatePath"), false);
 });
 
 test("首发页面使用运行时能力控制入口且没有自助注册文案", () => {

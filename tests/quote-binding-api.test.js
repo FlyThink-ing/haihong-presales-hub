@@ -14,11 +14,16 @@ test("PDF 上传及保存只核对客户，不比较价格；调价与文件原�
   const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA, f.salesB, f.manager, f.vp], { storagePath, dataMode: "TEST", launchProfile: "CORE" });
   t.after(async () => { await api.close(); f.db.close(); fs.rmSync(storagePath, { recursive: true, force: true }); });
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "绑定");
-  for (const asset of ["/vendor/pdfjs/pdf.mjs", "/vendor/pdfjs/pdf.worker.mjs", "/vendor/pdfjs/cmaps/Add-H.bcmap", "/vendor/pdfjs/standard_fonts/FoxitSerif.pfb"]) {
+  for (const asset of ["/vendor/pdfjs/pdf.mjs", "/vendor/pdfjs/pdf.worker.mjs", "/vendor/pdfjs/legacy/pdf.mjs", "/vendor/pdfjs/legacy/pdf.worker.mjs", "/vendor/pdfjs/cmaps/Add-H.bcmap", "/vendor/pdfjs/standard_fonts/FoxitSerif.pfb"]) {
     const response = await api.request(f.salesA, asset);
     assert.equal(response.status, 200, asset);
     assert.ok(response.body.length > 100, asset);
-    if (asset.endsWith(".mjs")) assert.match(response.headers.get("content-type"), /javascript/);
+    if (asset.endsWith(".mjs")) {
+      assert.match(response.headers.get("content-type"), /javascript/);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const expected = fs.readFileSync(new URL(`../node_modules/pdfjs-dist/legacy/build/${path.basename(asset)}`, import.meta.url));
+      assert.ok(response.body.equals(expected), asset);
+    }
   }
   const pdf = quoteBindingPdfFixture({ customer: customer.fullName, gross: "90,000.00" });
   const mismatch = quoteBindingPdfFixture({ customer: "另一个虚构客户有限公司", gross: "90,000.00" });

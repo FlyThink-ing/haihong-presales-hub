@@ -46,7 +46,7 @@ npm start
 
 Windows PowerShell 中若 `npm.ps1` 受执行策略限制，将命令中的 `npm` 换成 `npm.cmd` 即可。
 
-示例配置采用 `CORE` 功能范围和 `TEST` 数据模式，创建本地空业务库。首次登录后，按[账号开通步骤](docs/external-deployment-handoff-zh-CN.md#3-开通账号)建立团队账号，并由管理员或指定维护人在模板中心发布标准报价模板。
+示例配置采用 `CORE` 功能范围和 `TEST` 数据模式，创建本地空业务库。首次登录后，按[账号开通步骤](docs/external-deployment-handoff-zh-CN.md#3-开通账号)建立团队账号，由管理员指定模板维护人，再在模板中心上传发布所需模板。
 
 ## 部署与升级
 

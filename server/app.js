@@ -36,7 +36,7 @@ import { getQuoteReview, previewQuoteReviewBoundary, runQuoteReview, runAutomati
 import { preflightQuoteFile, currentQuoteBinding } from "./quote-binding-service.js";
 import { requireMatchingQuoteBinding, requireQuoteBindingReview } from "./quote-binding.js";
 import { requireFixedQuoteFields } from "./quote-fixed-check.js";
-import { createTemplate, editTemplate, getQuoteTemplateDownload, getTemplate, getTemplateDownload, initializeQuoteTemplate, listTemplateEvents, listTemplateMaintainers, listTemplates, requireTemplateMaintainer, setTemplateActive, setTemplateMaintainer, uploadVersion } from "./template-center-service.js";
+import { createTemplate, editTemplate, getTemplate, getTemplateDownload, listTemplateEvents, listTemplateMaintainers, listTemplates, requireTemplateMaintainer, setTemplateActive, setTemplateMaintainer, uploadVersion } from "./template-center-service.js";
 import { createTemplateCategory, deleteTemplateCategory, listTemplateCategories, updateTemplateCategory } from "./template-category-service.js";
 
 const webRoot = fileURLToPath(new URL("../web", import.meta.url));
@@ -182,7 +182,6 @@ function requireCoreSnapshot(db, config, snapshotId) {
 }
 
 export function createApp({ db, config, logger = console }) {
-  initializeQuoteTemplate(db, config);
   const app = express();
   const workbookViewer = createSurveyWorkbookViewer(db, config);
   const sendBusinessAttachmentPreview = (req, res, file, reference) => {
@@ -554,8 +553,7 @@ export function createApp({ db, config, logger = console }) {
     res.type(path.extname(resource.assetFile)).send(resource.assetBuffer);
   });
 
-  // Keep old bookmarks working while applying the same current-version checks and audit.
-  app.get("/api/quote-template/download", (req, res) => sendTemplateFile(res, getQuoteTemplateDownload(db, config, req.user)));
+  app.get("/api/quote-template/download", (_req, _res, next) => next(new AppError(410, "QUOTE_TEMPLATE_MOVED", "请在模板中心选择并下载所需模板")));
   app.post("/api/quotes", (req, res) => res.status(201).json(createQuote(db, req.user, { ...req.body, quoteNumber: undefined })));
   app.post("/api/uploaded-quotes/preflight", attachmentUpload.single("file"), async (req, res) => res.set("Cache-Control", "private, no-store").json(await preflightQuoteFile(db, req.user, req.body, req.file)));
   app.post("/api/uploaded-quotes", (req, res) => res.status(201).json(createUploadedQuote(db, req.user, req.body)));
@@ -656,8 +654,11 @@ export function createApp({ db, config, logger = console }) {
   });
 
   app.use("/api", (_req, _res, next) => next(new AppError(404, "API_NOT_FOUND", "接口不存在")));
-  app.get("/vendor/pdfjs/pdf.mjs", (_req, res) => res.sendFile("build/pdf.mjs", { root: pdfJsRoot }));
-  app.get("/vendor/pdfjs/pdf.worker.mjs", (_req, res) => res.sendFile("build/pdf.worker.mjs", { root: pdfJsRoot }));
+  // Main library and worker must use the same compatibility build. Keep aliases for open older pages.
+  for (const prefix of ["/vendor/pdfjs", "/vendor/pdfjs/legacy"]) {
+    app.get(`${prefix}/pdf.mjs`, (_req, res) => res.set("Cache-Control", "no-store").sendFile("legacy/build/pdf.mjs", { root: pdfJsRoot }));
+    app.get(`${prefix}/pdf.worker.mjs`, (_req, res) => res.set("Cache-Control", "no-store").sendFile("legacy/build/pdf.worker.mjs", { root: pdfJsRoot }));
+  }
   app.use("/vendor/pdfjs/cmaps", express.static(path.join(pdfJsRoot, "cmaps"), { dotfiles: "deny", fallthrough: false }));
   app.use("/vendor/pdfjs/standard_fonts", express.static(path.join(pdfJsRoot, "standard_fonts"), { dotfiles: "deny", fallthrough: false }));
   app.use(express.static(webRoot, { dotfiles: "deny", etag: true, fallthrough: true }));

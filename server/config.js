@@ -42,17 +42,12 @@ function workbookViewerConfig(env, dataMode) {
 
 export function loadConfig(env = process.env, cwd = process.cwd()) {
   const dataMode = choice(env.HH_DATA_MODE, "TEST", "HH_DATA_MODE", ["TEST", "PRODUCTION"]);
-  const quoteTemplate = String(env.HH_QUOTE_STANDARD_TEMPLATE_PATH || "").trim();
-  if (quoteTemplate && path.extname(quoteTemplate).toLowerCase() !== ".docx") {
-    throw new Error("HH_QUOTE_STANDARD_TEMPLATE_PATH 必须指向 DOCX 文件");
-  }
   return {
     host: env.HH_HOST || "127.0.0.1",
     port: integer(env.HH_PORT, 4173, "HH_PORT"),
     databasePath: path.resolve(cwd, env.HH_DATABASE_PATH || "./data/presales-hub.db"),
     storagePath: path.resolve(cwd, env.HH_STORAGE_PATH || "./storage"),
     backupPath: path.resolve(cwd, env.HH_BACKUP_PATH || "./backups"),
-    quoteStandardTemplatePath: quoteTemplate ? path.resolve(cwd, quoteTemplate) : null,
     backupHour: hour(env.HH_BACKUP_HOUR, 2, "HH_BACKUP_HOUR"),
     sessionHours: integer(env.HH_SESSION_HOURS, 12, "HH_SESSION_HOURS"),
     secureCookie: env.HH_SECURE_COOKIE === "true",

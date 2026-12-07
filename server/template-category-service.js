@@ -73,9 +73,3 @@ export function validateTemplateCategory(db, value, previousValue = null) {
 export function recordTemplateCategoryUsage(db, value) {
   db.prepare("UPDATE template_center_categories SET used_at = COALESCE(used_at, ?) WHERE value = ?").run(nowIso(), value);
 }
-
-export function ensureImportedQuoteCategory(db) {
-  const now = nowIso();
-  db.prepare("INSERT OR IGNORE INTO template_center_categories (id, value, is_active, used_at, created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?)").run(randomUUID(), "报价类", now, now, now);
-  recordTemplateCategoryUsage(db, "报价类");
-}

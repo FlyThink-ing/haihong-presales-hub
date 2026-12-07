@@ -10,7 +10,7 @@ import { createBackup, restoreBackup, verifyBackupBatch } from "../server/backup
 import { createDatabase, nowIso } from "../server/database.js";
 import { storeManagedBuffer } from "../server/file-service.js";
 import { createTemplateCategory, deleteTemplateCategory, listTemplateCategories, updateTemplateCategory } from "../server/template-category-service.js";
-import { canMaintainTemplates, createTemplate, editTemplate, getQuoteTemplateDownload, getTemplate, getTemplateDownload, initializeQuoteTemplate, listTemplateEvents, listTemplates, setTemplateActive, setTemplateMaintainer, uploadVersion } from "../server/template-center-service.js";
+import { canMaintainTemplates, createTemplate, editTemplate, getTemplate, getTemplateDownload, listTemplateEvents, listTemplates, setTemplateActive, setTemplateMaintainer, uploadVersion } from "../server/template-center-service.js";
 import { setupBase, startTestApi } from "./test-utils.js";
 
 const wordPath = fileURLToPath(new URL("../server/templates/quote-template-v1.docx", import.meta.url));
@@ -22,8 +22,7 @@ const input = { name: "调研提纲", category: "需求调研", description: "�
 function fixture(t) {
   const f = setupBase();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "template-center-test-"));
-  const config = { storagePath: path.join(root, "storage"), quoteStandardTemplatePath: path.join(root, "company.docx") };
-  fs.writeFileSync(config.quoteStandardTemplatePath, word);
+  const config = { storagePath: path.join(root, "storage") };
   createTemplateCategory(f.db, f.admin, { value: input.category });
   t.after(() => { f.db.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { ...f, root, config };
@@ -39,23 +38,20 @@ function addLegacyUnpublished(db, config, actor, templateId, number) {
   return id;
 }
 
-test("标准报价模板按原字节一次性导入，上传新版本直接发布", async t => {
+test("历史导入模板仍可维护和下载，模板列表不再依赖系统标准模板", async t => {
   const f = fixture(t);
-  assert.equal(initializeQuoteTemplate(f.db, f.config), true);
-  const original = listTemplates(f.db, f.salesA).items[0];
-  assert.equal(original.category, "报价类");
-  assert.ok(listTemplateCategories(f.db, f.salesA).some(category => category.value === "报价类"));
-  assert.deepEqual(getQuoteTemplateDownload(f.db, f.config, f.salesA).buffer, word);
-  fs.writeFileSync(f.config.quoteStandardTemplatePath, Buffer.concat([word, Buffer.from("changed")]));
-  assert.equal(initializeQuoteTemplate(f.db, f.config), true);
-  assert.deepEqual(getQuoteTemplateDownload(f.db, f.config, f.salesA).buffer, word);
+  assert.deepEqual(listTemplates(f.db, f.admin).items, []);
+  assert.equal(Object.hasOwn(listTemplates(f.db, f.admin), "quoteTemplateMissing"), false);
+  const original = await createTemplate(f.db, f.config, f.admin, { ...input, name: "历史报价模板" }, upload());
+  f.db.prepare("UPDATE template_center_templates SET system_key = 'quote-standard' WHERE id = ?").run(original.id);
+  assert.deepEqual(getTemplateDownload(f.db, f.config, f.salesA, original.id).buffer, word);
   const next = await uploadVersion(f.db, f.config, f.admin, original.id, { note: "新版", publishMode: "DIRECT" }, upload());
   assert.equal(next.currentVersion.number, 2);
   assert.equal(getTemplate(f.db, f.salesA, original.id).currentVersion.number, 2);
-  assert.deepEqual(getQuoteTemplateDownload(f.db, f.config, f.salesA).buffer, word);
+  assert.deepEqual(getTemplateDownload(f.db, f.config, f.salesA, original.id).buffer, word);
   setTemplateActive(f.db, f.admin, original.id, false);
-  assert.throws(() => getQuoteTemplateDownload(f.db, f.config, f.salesA), error => error.status === 404);
-  assert.deepEqual(getQuoteTemplateDownload(f.db, f.config, f.admin).buffer, word);
+  assert.throws(() => getTemplateDownload(f.db, f.config, f.salesA, original.id), error => error.status === 404);
+  assert.deepEqual(getTemplateDownload(f.db, f.config, f.admin, original.id).buffer, word);
 });
 
 test("维护人直接发布并保留旧版，普通成员只能下载当前版及查看本人记录", async t => {
@@ -226,7 +222,7 @@ test("旧分类按原值迁移且重复启动保留停用状态，历史未发�
 
 test("所有模板版本和历史未发布文件纳入备份且隔离恢复", async t => {
   const f = fixture(t);
-  initializeQuoteTemplate(f.db, f.config);
+  await createTemplate(f.db, f.config, f.admin, { ...input, name: "报价模板" }, upload());
   const created = await createTemplate(f.db, f.config, f.admin, input, upload());
   const legacy = addLegacyUnpublished(f.db, f.config, f.admin, created.id, 2);
   const second = await uploadVersion(f.db, f.config, f.admin, created.id, { note: "版本三", publishMode: "DIRECT" }, upload());

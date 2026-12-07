@@ -1,17 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { audit } from "./audit.js";
 import { validateAttachmentFormat } from "./attachment-format.js";
 import { nowIso } from "./database.js";
 import { AppError, assert, ROLES } from "./domain.js";
 import { removeManagedFile, resolveManagedPath, safeDownloadName, storeManagedBuffer } from "./file-service.js";
 import { sha256 } from "./security.js";
-import { ensureImportedQuoteCategory, recordTemplateCategoryUsage, validateTemplateCategory } from "./template-category-service.js";
+import { recordTemplateCategoryUsage, validateTemplateCategory } from "./template-category-service.js";
 
-const DEFAULT_QUOTE_TEMPLATE = fileURLToPath(new URL("./templates/quote-standard-template.docx", import.meta.url));
-const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const FORMATS = new Set([".docx", ".xlsx", ".pptx", ".pdf"]);
 const ACTIONS = new Set(["IMPORT", "UPLOAD", "EDIT_DRAFT", "EDIT", "PUBLISH", "UPLOAD_AND_PUBLISH", "DOWNLOAD", "DISABLE", "ENABLE"]);
 const DIRECT_PUBLICATION_DETAIL = "上传完成，版本已生效";
@@ -48,36 +45,6 @@ function storedBuffer(config, version) {
   catch { throw new AppError(404, "TEMPLATE_FILE_MISSING", "模板文件缺失，请联系管理员核查备份"); }
   assert(buffer.length === version.size_bytes && sha256(buffer) === version.sha256, 409, "TEMPLATE_FILE_CHANGED", "模板文件校验不一致，请联系管理员核查备份");
   return buffer;
-}
-
-// Import the previously configured company file exactly once. A missing source must never
-// overwrite an already managed version or prevent the other modules from starting.
-export function initializeQuoteTemplate(db, config) {
-  if (db.prepare("SELECT id FROM template_center_templates WHERE system_key = 'quote-standard'").get()) return true;
-  if (!config.storagePath) return false;
-  let buffer;
-  try { buffer = fs.readFileSync(config.quoteStandardTemplatePath || DEFAULT_QUOTE_TEMPLATE); }
-  catch { return false; }
-  if (buffer.length < 4 || buffer.length > 20 * 1024 * 1024 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) return false;
-  const stored = storeManagedBuffer(config, { directory: "template-center", extension: ".docx", buffer });
-  const id = randomUUID();
-  const versionId = randomUUID();
-  const now = nowIso();
-  try {
-    db.transaction(() => {
-      ensureImportedQuoteCategory(db);
-      db.prepare("INSERT INTO template_center_templates (id, system_key, name, category, description, current_version_id, created_at) VALUES (?, 'quote-standard', ?, ?, ?, ?, ?)")
-        .run(id, "软件报价单标准模板", "报价类", "用于制作软件报价单。", versionId, now);
-      db.prepare("INSERT INTO template_center_versions (id, template_id, version_number, status, change_note, original_name, storage_key, mime_type, size_bytes, sha256, uploaded_at, published_at) VALUES (?, ?, 1, 'PUBLISHED', ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(versionId, id, "从原标准报价模板导入。", "软件报价单标准模板.docx", stored.storageKey, DOCX_MIME, stored.sizeBytes, stored.sha256, now, now);
-      record(db, null, id, versionId, "IMPORT", "从原标准报价模板导入当前有效版");
-    })();
-  } catch (error) {
-    removeManagedFile(config, stored.storageKey);
-    if (db.prepare("SELECT id FROM template_center_templates WHERE system_key = 'quote-standard'").get()) return true;
-    throw error;
-  }
-  return true;
 }
 
 function templateRow(db, actor, id) {
@@ -122,7 +89,6 @@ export function listTemplates(db, actor) {
   const maintain = canMaintainTemplates(db, actor);
   const rows = db.prepare("SELECT * FROM template_center_templates WHERE (? = 1 OR (is_active = 1 AND current_version_id IS NOT NULL)) ORDER BY created_at DESC, rowid DESC").all(maintain ? 1 : 0);
   return { canMaintain: maintain, canManageMaintainers: actor.role === ROLES.ADMIN,
-    quoteTemplateMissing: maintain && !db.prepare("SELECT 1 FROM template_center_templates WHERE system_key = 'quote-standard'").get(),
     items: rows.map(row => templateView(db, row, actor, maintain)) };
 }
 
@@ -264,12 +230,6 @@ export function getTemplateDownload(db, config, actor, id, versionId = null) {
   const buffer = storedBuffer(config, version);
   db.transaction(() => record(db, actor.id, id, version.id, "DOWNLOAD", canReadLegacy ? "取回历史未发布文件" : "服务端已准备模板文件"))();
   return { buffer, mimeType: version.mime_type, downloadName: version.original_name };
-}
-
-export function getQuoteTemplateDownload(db, config, actor) {
-  const row = db.prepare("SELECT id FROM template_center_templates WHERE system_key = 'quote-standard'").get();
-  if (!row) throw new AppError(404, "QUOTE_TEMPLATE_UNAVAILABLE", "标准报价模板尚未导入，请联系管理员");
-  return getTemplateDownload(db, config, actor, row.id);
 }
 
 export function listTemplateEvents(db, actor, filters = {}) {

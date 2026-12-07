@@ -1,6 +1,6 @@
 # 海弘售前协同系统｜外网部署交接
 
-更新日期为 2026-12-07，对应程序版本 0.2.0。适用于公司指定的 Linux 主机，使用 Node.js、SQLite、systemd 和 Nginx 单实例部署。升级已有实例前阅读第 9 节及 [更新记录](../CHANGELOG.md)。
+更新日期为 2026-12-07，对应程序版本 0.2.1。适用于公司指定的 Linux 主机，使用 Node.js、SQLite、systemd 和 Nginx 单实例部署。升级已有实例前阅读第 9、10 节及 [更新记录](../CHANGELOG.md)。
 
 ## 1. 交付范围与服务器信息
 
@@ -76,14 +76,7 @@ sudo install -o root -g root -m 0600 \
 sudoedit /etc/haihong-presales-hub/haihong.env
 ~~~
 
-公司现用 Word 模板含正式收款信息，由业务负责人通过内部渠道提供。首次启动模板中心前按下面的路径安装，应用会将该文件按原字节一次性导入模板中心，作为报价类模板的首个有效版本。
-
-~~~bash
-company_template='/secure/handoff/quote-standard-template.docx'
-sudo install -o root -g haihong-presales -m 0640 "$company_template" \
-  /etc/haihong-presales-hub/quote-standard-template.docx
-sudo -u haihong-presales test -r /etc/haihong-presales-hub/quote-standard-template.docx
-~~~
+模板不随代码分发。首次启动后，由管理员在“模板中心 → 维护人设置”指定维护人，并在系统管理中维护模板分类；维护人在模板中心上传所需模板后直接发布。应用没有必须配置的系统标准模板，也不再从服务器路径自动导入模板。
 
 | 环境变量 | 正式配置或说明 |
 |---|---|
@@ -91,7 +84,6 @@ sudo -u haihong-presales test -r /etc/haihong-presales-hub/quote-standard-templa
 | `HH_LAUNCH_PROFILE` / `HH_DATA_MODE` | `CORE` / `PRODUCTION` |
 | `HH_DATABASE_PATH` | `/var/lib/haihong-presales/presales-hub.db` |
 | `HH_STORAGE_PATH` | `/var/lib/haihong-presales/storage` |
-| `HH_QUOTE_STANDARD_TEMPLATE_PATH` | `/etc/haihong-presales-hub/quote-standard-template.docx` |
 | `HH_BACKUP_PATH` | `/var/backups/haihong-presales` |
 | `HH_SECURE_COOKIE` / `HH_TRUST_PROXY` | `true` / `loopback`，适用于同机 Nginx |
 | `HH_SESSION_HOURS` | 默认 8 小时 |
@@ -99,9 +91,7 @@ sudo -u haihong-presales test -r /etc/haihong-presales-hub/quote-standard-templa
 
 已有正式配置的升级只核对参数和路径。当前发布版本不需要填写初始密码、Token 或私钥。证书私钥留在运维证书目录。
 
-导入完成后，模板中心保存的版本与原路径文件独立；更新报价模板请在模板中心上传新版本并发布，替换原路径文件不会更新已导入版本。如果启动时源文件缺失或不可读，模板中心会提示管理员；修复路径和读取权限后重启服务。模板文件和数据库中的版本、下载记录应作为同批数据备份。
-
-如需回退到不含模板中心的旧程序，旧报价下载入口仍读取原配置路径，不会自动使用模板中心后来发布的版本；新模块记录也不会在旧页面显示。应保留新版本的数据库及文件备份，恢复新程序时再核对。
+模板更新统一在模板中心上传新版本。历史已导入的模板、版本和操作记录继续保留并按普通模板维护。旧配置 `HH_QUOTE_STANDARD_TEMPLATE_PATH` 不再使用，可以移除；未配置此项不影响启动。模板文件与数据库中的版本、下载记录须同批备份。
 
 升级后，已有模板分类会按原值进入分类字典，已停用项不会因重复升级而重新启用。新上传直接发布；旧版遗留的未发布文件保留给维护人取回，不会自动发布。若浏览器仍打开旧页面，上传会提示刷新，以免旧页面误将直接发布当作保存草稿。
 
@@ -199,7 +189,7 @@ sudo systemd-run --wait --pipe --collect \
   /usr/bin/node scripts/restore-backup.js --batch "$batch_dir" --target "$drill_dir"
 ~~~
 
-成功时控制台显示数据库校验通过、已校验附件数量。备份清单记录文件 SHA-256 和外键检查，模板中心所有版本文件也纳入清单。正式配置和导入前的原始报价模板作为受限运维资料单独备份。运维按公司要求同步一份备份至异地存储，记录恢复时间和抽查结果。
+成功时控制台显示数据库校验通过、已校验附件数量。备份清单记录文件 SHA-256 和外键检查，模板中心所有版本文件也纳入清单。正式配置作为受限运维资料单独备份。运维按公司要求同步一份备份至异地存储，记录恢复时间和抽查结果。
 
 ## 6. 更新与回退
 
@@ -223,7 +213,7 @@ sudo systemctl start haihong-presales-hub
 | Nginx 返回 502 | 检查 systemd 状态、应用监听地址、Node.js 路径及启动日志 |
 | 登录后反复回到登录页 | 使用正式 HTTPS 域名，核对 Cookie 的 `Secure` 属性和代理传递的协议 |
 | 上传返回 413 | 核对 Nginx 上传限制及应用的单文件 20 MB 上限 |
-| 标准报价模板不可用 | 首次导入失败时核对 `HH_QUOTE_STANDARD_TEMPLATE_PATH` 和运行账号读权限；已导入后核对模板中心状态及存储文件，必要时从同批备份隔离恢复 |
+| 模板中心没有可下载模板 | 由管理员指定维护人、启用分类，再由维护人上传发布；已有模板还须核对是否停用、文件是否在同批存储中 |
 | 报价卡在一级审核 | 核对售前直属综合部经理及启用的研发部经理配置 |
 | 报价文件价格与登记金额不同 | 2026-12-01 起不再自动比较价格，不因此拦截上传或送审；审核人对照原件核对登记金额。历史审批中的“金额未核对”提示仍保留 |
 | 备份状态异常 | 查看最近成功批次及运行日志，完成一次手工备份和隔离恢复 |
@@ -263,3 +253,9 @@ PDF 预览由项目内置组件提供。调研记录的 Word 和 Excel 原件查
 7. 旧版可能不理解新增表、逻辑删除和项目归属；应用目录回切不等于数据回滚。按第 6 节从同一批备份恢复到独立目录验证，再安排正式切换，保留升级后的数据与文件供核对。
 
 本仓库发布不包含本机数据库、客户附件、人员名单、测试截图、演练脚本或真实 `.env`。目标服务器的升级、ONLYOFFICE 对接和真实用户验收由运维执行，不因代码推送成功自动视为完成。
+
+## 10. 0.2.1 升级补充（2026-12-07）
+
+- 模板全部由管理员或指定维护人在模板中心上传发布。新环境不自动创建系统标准模板，旧模板及全部版本继续保留。旧 `HH_QUOTE_STANDARD_TEMPLATE_PATH` 配置已停用，无需在服务器安装原模板文件。
+- PDF 预览统一使用现有依赖中的兼容构建，主库与解析脚本须整体更新。更新后重启应用，并关闭旧页面、重新进入；确认 `/vendor/pdfjs/legacy/pdf.mjs` 和 `/vendor/pdfjs/legacy/pdf.worker.mjs` 均能返回 JavaScript。
+- 验收时分别在电脑浏览器、手机浏览器及手机微信中打开报价、合同、调研 PDF。预览异常时应出现“打开 PDF 原件”和“下载 PDF”入口，原件权限仍按当前账号校验。缩窄电脑窗口不能替代手机微信实测。

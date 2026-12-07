@@ -1054,7 +1054,7 @@ async function renderQuotes(content, { reload = true } = {}) {
   const filters = state.quoteFilters;
   const statusOptions = [["DRAFT", quoteStatusLabels.DRAFT], ["MINE", "待我审批"], ["APPROVED", "已生效"]].map(([value, label]) => `<option value="${value}"${filters.status === value ? " selected" : ""}>${label}</option>`).join("");
   const actions = canCreate ? `<button class="button primary" data-action="new-uploaded-quote">上传报价单</button>` : "";
-  content.innerHTML = `${pageHead("报价管理", "从模板中心获取标准模板，制作并上传 PDF，发送审批依次由研发部经理、综合部经理和副总经理审核", actions, { sticky: false })}
+  content.innerHTML = `${pageHead("报价管理", "从模板中心获取报价模板，制作并上传 PDF，发送审批依次由研发部经理、综合部经理和副总经理审核", actions, { sticky: false })}
     <section class="card quote-filter-panel" aria-label="报价筛选">
       <div class="quote-filter-grid">
         <div class="field"><label>报价或客户</label><input id="quote-search" value="${escapeHtml(filters.query)}" placeholder="输入报价编号、客户或项目" /></div>
