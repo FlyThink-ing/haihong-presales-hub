@@ -1,4 +1,5 @@
 import path from "node:path";
+import { loadMailConfig } from "./mail-config.js";
 
 function integer(value, fallback, name) {
   if (value === undefined || value === "") return fallback;
@@ -55,6 +56,7 @@ export function loadConfig(env = process.env, cwd = process.cwd()) {
     dataMode,
     allowUnapprovedQuoteExport: dataMode === "TEST" && env.HH_ALLOW_UNAPPROVED_QUOTE_EXPORT === "true",
     trustProxy: trustProxy(env.HH_TRUST_PROXY),
+    mail: loadMailConfig(env),
     workbookViewer: workbookViewerConfig(env, dataMode)
   };
 }

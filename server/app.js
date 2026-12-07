@@ -11,7 +11,7 @@ import { createCustomerDictionaryOption, deleteCustomerDictionaryOption, listCus
 import { archiveContractFile, confirmSignedContractCustomerStatus, createContractDraft, generateContractDocument, getContract, getContractFileDownload, listContracts, preflightContract, updateContractDraft, updateSigningNotes, voidContract } from "./contract-service.js";
 import { decideUploadedContract, getUploadedContract, getUploadedContractFile, listContractApprovedQuotes, listUploadedContracts, setUploadedContractProject, submitUploadedContract, uploadContractVersion } from "./uploaded-contract-service.js";
 import { getContractTemplateDownload, listContractTemplates, publishContractTemplate, uploadContractTemplate } from "./contract-template-service.js";
-import { AppError, CUSTOMER_STATUSES, ROLES } from "./domain.js";
+import { AppError, assert, CUSTOMER_STATUSES, ROLES } from "./domain.js";
 import { applyQuotePriceAdjustment, listPendingQuotes, listQuotes, createApprovedQuoteRevision, createQuote, createUploadedQuote, updateUploadedQuote, deleteQuote, decideQuote, getQuoteVersion, submitQuote, updateQuoteDraft } from "./quote-service.js";
 import { actOnReminder, createReminder, listReminderEvents, listReminderRelatedTargets, listReminders } from "./reminder-service.js";
 import { validateMapResource } from "./map-resource.js";
@@ -38,6 +38,7 @@ import { requireMatchingQuoteBinding, requireQuoteBindingReview } from "./quote-
 import { requireFixedQuoteFields } from "./quote-fixed-check.js";
 import { createTemplate, editTemplate, getTemplate, getTemplateDownload, listTemplateEvents, listTemplateMaintainers, listTemplates, requireTemplateMaintainer, setTemplateActive, setTemplateMaintainer, uploadVersion } from "./template-center-service.js";
 import { createTemplateCategory, deleteTemplateCategory, listTemplateCategories, updateTemplateCategory } from "./template-category-service.js";
+import { mailStatus, retryFailedMail, withApprovalMail } from "./mail-notification-service.js";
 
 const webRoot = fileURLToPath(new URL("../web", import.meta.url));
 const pdfJsRoot = fileURLToPath(new URL("../node_modules/pdfjs-dist", import.meta.url));
@@ -183,6 +184,7 @@ function requireCoreSnapshot(db, config, snapshotId) {
 
 export function createApp({ db, config, logger = console }) {
   const app = express();
+  const notifyApproval = (kind, action, id, operation) => withApprovalMail(db, config.mail, { kind, action, id }, operation);
   const workbookViewer = createSurveyWorkbookViewer(db, config);
   const sendBusinessAttachmentPreview = (req, res, file, reference) => {
     if (file.targetType === "SURVEY_RECORD") {
@@ -255,6 +257,16 @@ export function createApp({ db, config, logger = console }) {
 
   app.get("/api/auth/session", (req, res) => res.json({ user: req.user, csrfToken: req.session.csrfToken, expiresAt: req.session.expiresAt }));
   app.patch("/api/auth/profile", (req, res) => res.json({ user: updateOwnProfile(db, req.user, req.body) }));
+  app.get("/api/admin/mail-status", (req, res) => {
+    if (req.user.role !== ROLES.ADMIN) throw new AppError(403, "MAIL_STATUS_FORBIDDEN", "仅系统管理员可查看邮件通知状态");
+    res.set("Cache-Control", "private, no-store").json(mailStatus(db, Boolean(config.mail?.enabled)));
+  });
+  app.post("/api/admin/mail-status/retry", (req, res) => {
+    if (req.user.role !== ROLES.ADMIN) throw new AppError(403, "MAIL_STATUS_FORBIDDEN", "仅系统管理员可重试邮件通知");
+    assert(typeof req.body?.id === "string", 400, "MAIL_JOB_REQUIRED", "请选择失败的邮件任务");
+    assert(retryFailedMail(db, req.body.id) === 1, 409, "MAIL_JOB_NOT_FAILED", "本条任务不在发送失败状态");
+    res.json({ queued: true });
+  });
   app.get("/api/admin/backup-status", (req, res, next) => {
     if (req.user.role !== ROLES.ADMIN) return next(new AppError(403, "BACKUP_STATUS_FORBIDDEN", "仅系统管理员可查看备份运行状态"));
     res.set("Cache-Control", "private, no-store");
@@ -469,11 +481,13 @@ export function createApp({ db, config, logger = console }) {
   app.get("/api/survey-records/:id", (req, res) => res.json(getSurveyRecord(db, req.user, req.params.id)));
   app.patch("/api/survey-records/:id", (req, res) => res.json(updateSurveyRecord(db, req.user, req.params.id, req.body || {})));
   app.get("/api/survey-records/:id/reviews", (req, res) => res.json({ items: listSurveyReviews(db, req.user, req.params.id) }));
-  app.post("/api/survey-records/:id/reviews", (req, res) => res.status(201).json(submitSurveyReview(db, req.user, req.params.id, req.body || {})));
+  app.post("/api/survey-records/:id/reviews", (req, res) => res.status(201).json(notifyApproval("SURVEY", "SUBMITTED", req.params.id,
+    () => submitSurveyReview(db, req.user, req.params.id, req.body || {}))));
   app.get("/api/survey-feasibility/pending", (req, res) => res.json({ items: listPendingSurveyReviews(db, req.user) }));
   app.get("/api/customers/:id/quote-survey-reviews", (req, res) => res.json({ items: listQuoteSurveyReviews(db, req.user, req.params.id, String(req.query.projectId || "")) }));
   app.get("/api/survey-feasibility/:id", (req, res) => res.json(getSurveyReview(db, req.user, req.params.id)));
-  app.post("/api/survey-feasibility/:id/decision", (req, res) => res.json(decideSurveyReview(db, req.user, req.params.id, req.body || {})));
+  app.post("/api/survey-feasibility/:id/decision", (req, res) => res.json(notifyApproval("SURVEY", "DECIDED", req.params.id,
+    () => decideSurveyReview(db, req.user, req.params.id, req.body || {}))));
 
   app.get("/api/survey-templates", (_req, res) => res.json({ items: listSurveyTemplates(db) }));
   app.get("/api/admin/survey-templates", (req, res) => res.json({ items: listAdminSurveyTemplates(db, req.user) }));
@@ -578,13 +592,15 @@ export function createApp({ db, config, logger = console }) {
       requireFixedQuoteFields(binding.fixedFields);
       requireQuoteBindingReview(binding);
       const review = await runAutomaticQuoteReview(db, config, req.user, req.params.id);
-      return res.json(submitQuote(db, req.user, req.params.id, { ...req.body, amountConfirmed: true, reviewId: review.id, reviewConfirmed: false }));
+      return res.json(notifyApproval("QUOTE", "SUBMITTED", req.params.id,
+        () => submitQuote(db, req.user, req.params.id, { ...req.body, amountConfirmed: true, reviewId: review.id, reviewConfirmed: false })));
     }
     const quote = getQuoteVersion(db, req.user, req.params.id);
     if (quote.sourceKind === "UPLOADED" && quote.status === "DRAFT") throw new AppError(422, "UPLOADED_QUOTE_SOURCE_REQUIRED", "请先上传 PDF 报价单");
-    res.json(submitQuote(db, req.user, req.params.id, req.body));
+    res.json(notifyApproval("QUOTE", "SUBMITTED", req.params.id, () => submitQuote(db, req.user, req.params.id, req.body)));
   });
-  app.post("/api/quote-versions/:id/decision", (req, res) => res.json(decideQuote(db, req.user, req.params.id, req.body)));
+  app.post("/api/quote-versions/:id/decision", (req, res) => res.json(notifyApproval("QUOTE", "DECIDED", req.params.id,
+    () => decideQuote(db, req.user, req.params.id, req.body))));
   app.post("/api/quote-versions/:id/revise", (req, res) => res.status(201).json(createApprovedQuoteRevision(db, req.user, req.params.id, req.body)));
   app.post(["/api/quote-versions/:id/price-adjustment", "/api/quote-versions/:id/discount"], attachmentUpload.single("file"), async (req, res) => {
     res.status(201).json(await applyQuotePriceAdjustment(db, config, req.user, req.params.id, req.body, req.file));
@@ -599,8 +615,10 @@ export function createApp({ db, config, logger = console }) {
   app.patch("/api/uploaded-contracts/:id/project", (req, res) => res.json(setUploadedContractProject(db, req.user, req.params.id, req.body || {})));
   app.post("/api/uploaded-contracts/:id/versions", contractUpload.single("file"), async (req, res) => res.status(201).json(await uploadContractVersion(db, config, req.user, req.body, req.file, req.params.id)));
   app.get("/api/uploaded-contracts/:id/approved-quotes", (req, res) => res.json({ items: listContractApprovedQuotes(db, req.user, req.params.id) }));
-  app.post("/api/uploaded-contracts/:id/submit", (req, res) => res.json(submitUploadedContract(db, config, req.user, req.params.id, req.body || {})));
-  app.post("/api/uploaded-contracts/:id/decision", (req, res) => res.json(decideUploadedContract(db, config, req.user, req.params.id, req.body)));
+  app.post("/api/uploaded-contracts/:id/submit", (req, res) => res.json(notifyApproval("CONTRACT", "SUBMITTED", req.params.id,
+    () => submitUploadedContract(db, config, req.user, req.params.id, req.body || {}))));
+  app.post("/api/uploaded-contracts/:id/decision", (req, res) => res.json(notifyApproval("CONTRACT", "DECIDED", req.params.id,
+    () => decideUploadedContract(db, config, req.user, req.params.id, req.body))));
   app.get("/api/uploaded-contracts/:id/preview", async (req, res) => sendAttachmentPreview(res, getUploadedContractFile(db, config, req.user, req.params.id)));
   app.get("/api/uploaded-contracts/:id/download", (req, res) => {
     const file = getUploadedContractFile(db, config, req.user, req.params.id);

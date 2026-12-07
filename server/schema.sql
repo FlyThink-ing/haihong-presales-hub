@@ -899,3 +899,22 @@ CREATE TABLE IF NOT EXISTS uploaded_contract_approvals (
   created_at TEXT NOT NULL,
   UNIQUE (version_id, stage)
 );
+
+CREATE TABLE IF NOT EXISTS approval_mail_outbox (
+  id TEXT PRIMARY KEY,
+  event_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('QUOTE','CONTRACT','SURVEY')),
+  source_id TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('PENDING','RESULT')),
+  stage TEXT,
+  outcome TEXT,
+  recipient_id TEXT NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING','SENDING','SENT','FAILED','SKIPPED')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL,
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  attempted_at TEXT,
+  sent_at TEXT
+);
+CREATE INDEX IF NOT EXISTS approval_mail_due_idx ON approval_mail_outbox(status, next_attempt_at);

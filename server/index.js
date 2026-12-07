@@ -5,6 +5,7 @@ import { initializeBackupStatusStore, safeBackupErrorCode } from "./backup-statu
 import { loadConfig } from "./config.js";
 import { createDatabase } from "./database.js";
 import { shutdownApplication } from "./lifecycle.js";
+import { startApprovalMailDispatcher } from "./mail-notification-service.js";
 
 if (fs.existsSync(".env")) process.loadEnvFile(".env");
 const config = loadConfig();
@@ -17,8 +18,10 @@ try {
 }
 const app = createApp({ db, config });
 let backupScheduler = null;
+let mailDispatcher = null;
 const server = app.listen(config.port, config.host, () => {
   console.log(`Haihong Presales Hub 已启动：http://${config.host}:${config.port}`);
+  mailDispatcher = startApprovalMailDispatcher({ db, mail: config.mail });
   try {
     backupScheduler = startDailyBackupScheduler({ db, config });
   } catch (error) {
@@ -26,9 +29,12 @@ const server = app.listen(config.port, config.host, () => {
   }
 });
 
+let stopping = false;
 function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
   console.log(`${signal}：正在安全停止服务`);
-  shutdownApplication({ backupScheduler, server, db });
+  shutdownApplication({ backupScheduler, mailDispatcher, server, db });
 }
 
 process.on("SIGINT", () => shutdown("SIGINT"));

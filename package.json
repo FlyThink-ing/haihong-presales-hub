@@ -1,6 +1,6 @@
 {
   "name": "haihong-presales-hub",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "node --watch server/index.js",
     "start": "node server/index.js",
+    "mail:check": "node scripts/check-mail.js",
+    "mail:status": "node scripts/mail-status.js",
     "start:local-service": "node scripts/start-local-service.js",
     "init-admin": "node scripts/init-admin.js",
     "seed:demo": "node scripts/seed-demo-data.js",
@@ -27,6 +29,7 @@
     "express": "5.2.1",
     "jszip": "3.10.1",
     "multer": "2.2.0",
+    "nodemailer": "10.6.4",
     "pdfjs-dist": "5.7.284",
     "saxes": "5.0.1"
   },
