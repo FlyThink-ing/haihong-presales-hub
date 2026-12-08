@@ -50,7 +50,7 @@ export function createDraftAutosave({
     dirty = false;
     saving = true;
     publish("SAVING");
-    active = Promise.resolve(save({ ...payload, expectedDraftEtag: etag, saveMode: "AUTO" }));
+    active = Promise.resolve().then(() => save({ ...payload, expectedDraftEtag: etag, saveMode: "AUTO" }));
     try {
       const result = await active;
       if (Number.isSafeInteger(result?.draftEtag)) etag = result.draftEtag;
@@ -80,8 +80,10 @@ export function createDraftAutosave({
     },
     async flush() {
       cancelTimer();
-      if (active) await active.catch(() => undefined);
-      if (dirty) await persist(true);
+      while (active || (!disposed && !suspended && dirty)) {
+        if (active) { await active.catch(() => undefined); continue; }
+        await persist(true);
+      }
       return snapshot();
     },
     suspend() {

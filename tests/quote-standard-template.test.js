@@ -93,14 +93,15 @@ test("报价页面移除模板下载入口，售前仍可上传和操作历史�
   const head = source.match(/function pageHead\([\s\S]*?\n\}/)?.[0];
   const renderer = source.match(/async function renderQuotes\([\s\S]*?\n\}/)?.[0];
   const statuses = source.match(/const quoteStatusLabels = \{[^;]+\};/)?.[0];
-  assert.ok(head && renderer && statuses);
+  const operatorCell = source.match(/function quoteOperatorCell\([\s\S]*?\n\}/)?.[0];
+  assert.ok(head && renderer && statuses && operatorCell);
   const quote = { id: "old-quote", quoteNumber: "BJ-OLD", versionLabel: "V1.0", status: "DRAFT", sourceKind: "SYSTEM", customer: { name: "虚构客户" }, subtotalTaxedCents: 20000, finalDiscountCents: 18000, discountAmountCents: 2000 };
   const state = { user: { role: "PRESALES" }, quoteFilters: { query: "", status: "" }, quotes: [quote], runtime: {} };
   const context = vm.createContext({
     state, escapeHtml: value => String(value ?? ""), quoteMatchesFilters: () => true,
     quoteVersionHistoryNote: () => "", formatMoney: cents => `金额${cents}`, quoteStatusLabel: () => "未发送", canDecideQuote: () => false
   });
-  vm.runInContext(`${statuses}\n${head}\n${renderer}`, context);
+  vm.runInContext(`${statuses}\n${operatorCell}\n${head}\n${renderer}`, context);
   const content = { innerHTML: "" };
   context.content = content;
   for (const role of ["PRESALES", "ADMIN", "MANAGER", "VP"]) {
@@ -112,7 +113,7 @@ test("报价页面移除模板下载入口，售前仍可上传和操作历史�
     assert.deepEqual([...filter.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map(match => match[1]), ["全部状态", "未发送", "待我审批", "已生效"]);
     assert.doesNotMatch(content.innerHTML, /data-action="new-quote"|page-head-sticky/);
     assert.match(content.innerHTML, /data-quote-view="old-quote"/);
-    assert.match(content.innerHTML, /<th>报价编号<\/th><th>客户 \/ 项目<\/th><th>最终报价（含税）<\/th><th>提交人<\/th>/);
+    assert.match(content.innerHTML, /<th>报价编号<\/th><th>客户 \/ 项目<\/th><th>最终报价（含税）<\/th><th>提交 \/ 调价人<\/th>/);
     assert.match(content.innerHTML, /data-label="报价编号"[^>]*><div>BJ-OLD · V1\.0/);
     assert.match(content.innerHTML, /data-label="最终报价（含税）"[^>]*><div><strong>金额18000<\/strong>/);
     assert.match(content.innerHTML, /优惠 金额2000/);
@@ -163,8 +164,9 @@ test("精简版和完整版客户档案均提供上传报价并保留历史报�
     canDecideQuote: () => false, attachmentBlock: () => "", uploadedContractRows: () => "", surveyRecordCustomerPanel: () => ""
   });
   const quoteRows = source.match(/function customerQuoteRows\([\s\S]*?\n\}/)?.[0];
-  assert.ok(quoteRows);
-  vm.runInContext(`${quoteRows}\n${followups}\n${core}\n${full}`, context);
+  const operatorCell = source.match(/function quoteOperatorCell\([\s\S]*?\n\}/)?.[0];
+  assert.ok(quoteRows && operatorCell);
+  vm.runInContext(`${operatorCell}\n${quoteRows}\n${followups}\n${core}\n${full}`, context);
   for (const name of ["openCoreCustomerDetail", "openCustomerDetail"]) {
     await vm.runInContext(`${name}("customer", "quotes")`, context);
     const html = dialogs.at(-1);

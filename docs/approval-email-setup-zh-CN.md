@@ -24,7 +24,8 @@
 
 - 按本仓库 systemd 示例部署：`/etc/haihong-presales-hub/haihong.env`。
 - 直接在项目目录执行 `npm start`：项目根目录的 `.env`。
-- 容器或其他进程管理器：在该服务的环境变量中设置同一组参数，并重新创建或重启服务。已有进程环境变量优先于项目 `.env`。
+- Docker Compose：按下方“Docker Compose 配置”将同一组参数传入应用容器，重新创建应用容器后生效。
+- 其他进程管理器：在该服务的环境变量中设置同一组参数，并按原有流程重新加载配置。已有进程环境变量优先于项目 `.env`。
 
 添加或修改以下配置，将示例邮箱换成实际发信地址、占位密码换成客户端安全密码：
 
@@ -42,6 +43,23 @@ HH_PUBLIC_BASE_URL=https://presales.example.com
 `HH_MAIL_USER` 与 `HH_MAIL_FROM` 通常填写同一个完整发信邮箱。`HH_PUBLIC_BASE_URL` 填人员实际访问系统的地址，包含所需端口；填写根地址，不带账号密码、子路径或查询参数。该地址用于邮件中的链接，不能填写服务器内部的 `127.0.0.1`。
 
 真实客户端安全密码仅保存在服务器的受限配置文件或进程环境中，保留现有的配置文件读取权限，不提交到 GitHub。systemd 示例的配置文件由 root 持有并限制为 `0600`，systemd 读取后将环境变量交给应用；直接运行时 `.env` 应仅允许运行账号读取。
+
+### Docker Compose 配置
+
+`.env.example` 是通用模板，真实账号和授权码填写在服务器私有文件中。例如，在应用代码目录之外创建 `/opt/haihong-presales-hub/mail.env`，只放上面的 8 项邮件参数。将示例邮箱、客户端安全密码及系统地址替换为实际值，参数逐行填写，行末不加反斜杠。`HH_PUBLIC_BASE_URL` 使用员工实际访问系统的协议、IP／域名和端口，填写根地址。
+
+在现有 Compose 文件的应用服务下追加 `env_file`，保留原有镜像、端口、环境项和数据挂载。下例的 `app` 为示意服务名，应使用实际名称；已有 `env_file` 时把私有文件追加到原列表末尾。
+
+```yaml
+services:
+  app:
+    env_file:
+      - /opt/haihong-presales-hub/mail.env
+```
+
+`environment` 中的同名变量会覆盖 `env_file`，应核对已有的 `HH_MAIL_*` 和 `HH_PUBLIC_BASE_URL`，尤其是 `HH_MAIL_ENABLED` 的旧值。Compose 目录里的 `.env` 默认用于变量替换，仅放置该文件并不会自动将所有参数传入容器；使用 `env_file` 或逐项 `environment` 引用。[Docker 环境变量说明](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)、[优先级说明](https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/)。
+
+配置文件限制为仅部署账号或管理员可读，不纳入 Git、构建上下文或镜像。Docker 会将 `env_file` 内容作为容器环境变量传入，因此此文件无需挂载到容器中。
 
 ## 3. 检查配置并发送一封测试邮件
 
@@ -62,6 +80,16 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd`。
 cd /opt/haihong-presales-hub/current
 sudo /usr/bin/node --env-file=/etc/haihong-presales-hub/haihong.env scripts/check-mail.js
 sudo /usr/bin/node --env-file=/etc/haihong-presales-hub/haihong.env scripts/check-mail.js --to 接收测试邮件的完整邮箱
+```
+
+**Docker Compose 方式**：先按原有运维流程备份，并确认数据库和附件已有持久化挂载。使用原来的 Compose 目录、文件及项目名重新创建应用服务，使新环境变量生效；仅执行 `docker compose restart` 不会应用新的环境变量。[Docker 生效说明](https://docs.docker.com/reference/cli/docker/compose/up/)。
+
+下面假设 Compose 文件名为 `docker-compose.yaml`、服务名为 `app`、容器默认工作目录为应用目录。使用实际服务名和工作目录执行，不改动现有数据挂载。
+
+```bash
+docker compose -f docker-compose.yaml up -d --no-deps app
+docker compose -f docker-compose.yaml exec -T app node scripts/check-mail.js
+docker compose -f docker-compose.yaml exec -T app node scripts/check-mail.js --to 接收测试邮件的完整邮箱
 ```
 
 先以自己可以检查的邮箱为收件人。命令提示邮件服务器已接受后，核对收件箱及垃圾邮件箱；这一步也核对发件地址是否被邮件服务器允许。配置检查不会输出密码或服务端原始认证响应。
@@ -96,6 +124,7 @@ sudo /usr/bin/node --env-file=/etc/haihong-presales-hub/haihong.env scripts/mail
 
 | 错误码 | 处理 |
 | --- | --- |
+| `EDNS` | 域名解析失败，尚未进入账号认证；检查 SMTP 主机名、服务器 DNS，以及代理／隧道对解析的影响。解析正常后继续检查 465 连接与 TLS，不仅凭此错误判断密码是否正确 |
 | `EAUTH` | 核对完整邮箱、第三方客户端权限及客户端安全密码 |
 | `ETIMEDOUT` / `ECONNECTION` / `ESOCKET` | 核对 SMTP 地址、465 出站连接、TLS 与服务器网络 |
 | `RECIPIENT_EMAIL_MISSING` | 补齐对应人员个人资料中的有效邮箱 |

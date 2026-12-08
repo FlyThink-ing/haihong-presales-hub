@@ -422,6 +422,7 @@ export function startDailyBackupScheduler({
   if (existing) return existing;
   let timer = null;
   let stopped = false;
+  let active = null;
   const store = () => statusStore || initializeBackupStatusStore(db, { clock });
   const recordScheduler = value => {
     try { store().setScheduler(value); } catch (error) {
@@ -431,11 +432,14 @@ export function startDailyBackupScheduler({
   const controller = {
     nextRunAt: null,
     stop() {
+      if (stopped) return active;
       stopped = true;
       if (timer) clearTimer(timer);
+      timer = null;
       controller.nextRunAt = null;
       recordScheduler({ status: "STOPPED" });
-      if (schedulers.get(db) === controller) schedulers.delete(db);
+      if (!active && schedulers.get(db) === controller) schedulers.delete(db);
+      return active;
     }
   };
   const schedule = () => {
@@ -443,24 +447,32 @@ export function startDailyBackupScheduler({
     const now = clock();
     const next = nextLocalRun(now, config.backupHour);
     controller.nextRunAt = next.toISOString();
-    const run = async () => {
-      if (stopped) return;
-      controller.nextRunAt = null;
-      recordScheduler({ status: "RUNNING" });
-      try {
-        const result = await runBackupWithStatus({
-          db, kind: "AUTOMATIC", statusStore: store(),
-          backup: () => backupRunner({
-            db, databasePath: config.databasePath, storagePath: config.storagePath,
-            backupPath: config.backupPath, reason: "每日自动备份"
-          })
-        });
-        logger.log(`每日备份完成：批次 ${result.batchId}`);
-      } catch (error) {
-        logger.error(`每日备份未确认成功 [${safeBackupErrorCode(error)}]；业务服务继续运行，请联系运维核验`);
-      } finally {
-        if (!stopped) schedule();
-      }
+    const run = () => {
+      if (stopped || active) return active;
+      active = Promise.resolve().then(async () => {
+        if (stopped) return;
+        timer = null;
+        controller.nextRunAt = null;
+        recordScheduler({ status: "RUNNING" });
+        try {
+          const result = await runBackupWithStatus({
+            db, kind: "AUTOMATIC", statusStore: store(),
+            backup: () => backupRunner({
+              db, databasePath: config.databasePath, storagePath: config.storagePath,
+              backupPath: config.backupPath, reason: "每日自动备份"
+            })
+          });
+          logger.log(`每日备份完成：批次 ${result.batchId}`);
+        } catch (error) {
+          logger.error(`每日备份未确认成功 [${safeBackupErrorCode(error)}]；业务服务继续运行，请联系运维核验`);
+        }
+      }).finally(() => {
+        active = null;
+        if (stopped) {
+          if (schedulers.get(db) === controller) schedulers.delete(db);
+        } else schedule();
+      });
+      return active;
     };
     try {
       timer = setTimer(run, Math.max(1, next.getTime() - now.getTime()));

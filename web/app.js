@@ -116,9 +116,14 @@ function startDialogAutosave({ root, initialEtag, initialSavedAt, collect, save,
 }
 
 async function requestCloseDialog() {
-  if (activeDraftAutosave?.getState().pending) {
+  if (document.querySelector("#dialog-submit")?.dataset?.submitting === "true") {
+    showToast("正在保存，请等待完成后再关闭");
+    return;
+  }
+  const autosave = activeDraftAutosave;
+  if (autosave?.getState().pending) {
     try {
-      await activeDraftAutosave.flush();
+      await autosave.flush();
     } catch (error) {
       const discard = await confirmInApp({
         title: "关闭窗口",
@@ -129,6 +134,7 @@ async function requestCloseDialog() {
       });
       if (!discard) return;
     }
+    if (activeDraftAutosave !== autosave) return;
   }
   closeDialog();
 }
@@ -204,6 +210,12 @@ function quoteDisplayStatus(quote) {
 function quoteStatusLabel(quote) {
   if (quote.status === "APPROVED" && quote.priceAdjustment) return "调价已生效";
   return displayEnum(quoteDisplayStatus(quote), quoteStatusLabels, "状态待确认");
+}
+
+function quoteOperatorCell(quote) {
+  const adjustment = quote.priceAdjustment;
+  const operator = adjustment?.operator || quote.submittedBy;
+  return `${escapeHtml(operator?.displayName || "—")}${adjustment ? ` <span class="tag">调价</span>` : ""}${adjustment?.effectiveAt ? `<br><small>${formatTime(adjustment.effectiveAt)}</small>` : ""}`;
 }
 
 function canDecideQuote(quote) {
@@ -740,11 +752,11 @@ function customerProjectSummary(customer) {
 function customerQuoteRows(quotes, writable) {
   const currentQuotes = quotes.filter(item => item.isCurrent !== false);
   if (!currentQuotes.length) return `<div class="empty">暂无报价</div>`;
-  return `<div class="table-wrap"><table class="quote-list-table"><thead><tr><th>报价 / 版本</th><th>所属项目</th><th>最终报价（含税）</th><th>提交人</th><th>状态</th><th>操作</th></tr></thead><tbody>${currentQuotes.map(item => `<tr>
+  return `<div class="table-wrap"><table class="quote-list-table"><thead><tr><th>报价 / 版本</th><th>所属项目</th><th>最终报价（含税）</th><th>提交 / 调价人</th><th>状态</th><th>操作</th></tr></thead><tbody>${currentQuotes.map(item => `<tr>
     <td data-label="报价 / 版本"><strong>${escapeHtml(item.quoteNumber)} · ${escapeHtml(item.versionLabel)}</strong></td>
     <td data-label="所属项目">${escapeHtml(item.project?.name || "待关联")}</td>
     <td data-label="最终报价（含税）"><strong>${formatMoney(item.finalDiscountCents)}</strong></td>
-    <td data-label="提交人">${escapeHtml(item.submittedBy?.displayName || "—")}</td>
+    <td data-label="提交 / 调价人">${quoteOperatorCell(item)}</td>
     <td data-label="状态"><span class="tag ${item.status === "APPROVED" ? "green" : item.status.includes("RETURNED") ? "red" : "orange"}">${escapeHtml(quoteStatusLabel(item))}</span>${item.pendingManagerIssue ? `<br><small>${escapeHtml(item.pendingManagerIssue.message)}</small>` : ""}</td>
     <td data-label="操作"><div class="actions"><button class="button small" data-quote-view="${escapeHtml(item.id)}">查看</button>${writable && item.status === "DRAFT" ? `<button class="button small" data-quote-edit="${escapeHtml(item.id)}">${item.sourceKind === "UPLOADED" ? "重新上传" : "编辑"}</button><button class="button small primary" data-quote-submit="${escapeHtml(item.id)}">发送审批</button>` : ""}${canDecideQuote(item) ? `<button class="button small primary" data-quote-decision="${escapeHtml(item.id)}">处理审批</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>`;
 }
@@ -1083,7 +1095,7 @@ async function renderQuotes(content, { reload = true } = {}) {
       </div>
       <small class="quote-filter-result">显示 ${visibleQuotes.length} / ${state.quotes.length} 条报价</small>
     </section>
-    <div class="card table-wrap quote-list-wrap"><table class="quote-list-table"><thead><tr><th>报价编号</th><th>客户 / 项目</th><th>最终报价（含税）</th><th>提交人</th><th>状态</th><th>操作</th></tr></thead><tbody>${visibleQuotes.map(quote => `<tr><td data-label="报价编号"><div>${escapeHtml(quote.quoteNumber)} · ${escapeHtml(quote.versionLabel)}${quoteVersionHistoryNote(quote)}</div></td><td data-label="客户 / 项目">${escapeHtml(quote.metadata?.customerName || quote.customer.name)}<br><small>${escapeHtml(quote.project?.name || "待关联")}</small></td><td data-label="最终报价（含税）"><div><strong>${formatMoney(quote.finalDiscountCents)}</strong>${quote.discountAmountCents > 0 ? `<br><small>优惠 ${formatMoney(quote.discountAmountCents)}</small>` : ""}</div></td><td data-label="提交人">${escapeHtml(quote.submittedBy?.displayName || "—")}</td><td data-label="状态"><div><span class="tag ${quote.status === "APPROVED" ? "green" : quote.status.includes("RETURNED") ? "red" : "orange"}">${escapeHtml(quoteStatusLabel(quote))}</span>${quote.pendingManagerIssue ? `<br><small>${escapeHtml(quote.pendingManagerIssue.message)}</small>` : ""}</div></td><td data-label="操作"><div class="actions"><button class="button small" data-quote-view="${quote.id}">查看</button>${quote.status === "DRAFT" && canCreate ? `${quote.sourceKind === "UPLOADED" ? `<button class="button small" data-quote-edit="${quote.id}">重新上传</button>` : `<button class="button small" data-quote-edit="${quote.id}">编辑</button>`}<button class="button small primary" data-quote-submit="${quote.id}">发送审批</button>` : ""}${canDecideQuote(quote) ? `<button class="button small primary" data-quote-decision="${quote.id}">处理审批</button>` : ""}${quote.status === "APPROVED" ? `${canCreate ? `<button class="button small" data-quote-revise="${quote.id}">调整价格</button>` : ""}` : ""}${state.user.role === "ADMIN" ? `<button class="button small danger" data-delete-quote="${quote.quoteId}" data-delete-name="${escapeHtml(quote.quoteNumber)}">删除</button>` : ""}</div></td></tr>`).join("")}</tbody></table>${visibleQuotes.length ? "" : `<div class="empty">当前筛选条件下没有报价</div>`}</div>`;
+    <div class="card table-wrap quote-list-wrap"><table class="quote-list-table"><thead><tr><th>报价编号</th><th>客户 / 项目</th><th>最终报价（含税）</th><th>提交 / 调价人</th><th>状态</th><th>操作</th></tr></thead><tbody>${visibleQuotes.map(quote => `<tr><td data-label="报价编号"><div>${escapeHtml(quote.quoteNumber)} · ${escapeHtml(quote.versionLabel)}${quoteVersionHistoryNote(quote)}</div></td><td data-label="客户 / 项目">${escapeHtml(quote.metadata?.customerName || quote.customer.name)}<br><small>${escapeHtml(quote.project?.name || "待关联")}</small></td><td data-label="最终报价（含税）"><div><strong>${formatMoney(quote.finalDiscountCents)}</strong>${quote.discountAmountCents > 0 ? `<br><small>优惠 ${formatMoney(quote.discountAmountCents)}</small>` : ""}</div></td><td data-label="提交 / 调价人">${quoteOperatorCell(quote)}</td><td data-label="状态"><div><span class="tag ${quote.status === "APPROVED" ? "green" : quote.status.includes("RETURNED") ? "red" : "orange"}">${escapeHtml(quoteStatusLabel(quote))}</span>${quote.pendingManagerIssue ? `<br><small>${escapeHtml(quote.pendingManagerIssue.message)}</small>` : ""}</div></td><td data-label="操作"><div class="actions"><button class="button small" data-quote-view="${quote.id}">查看</button>${quote.status === "DRAFT" && canCreate ? `${quote.sourceKind === "UPLOADED" ? `<button class="button small" data-quote-edit="${quote.id}">重新上传</button>` : `<button class="button small" data-quote-edit="${quote.id}">编辑</button>`}<button class="button small primary" data-quote-submit="${quote.id}">发送审批</button>` : ""}${canDecideQuote(quote) ? `<button class="button small primary" data-quote-decision="${quote.id}">处理审批</button>` : ""}${quote.status === "APPROVED" ? `${canCreate ? `<button class="button small" data-quote-revise="${quote.id}">调整价格</button>` : ""}` : ""}${state.user.role === "ADMIN" ? `<button class="button small danger" data-delete-quote="${quote.quoteId}" data-delete-name="${escapeHtml(quote.quoteNumber)}">删除</button>` : ""}</div></td></tr>`).join("")}</tbody></table>${visibleQuotes.length ? "" : `<div class="empty">当前筛选条件下没有报价</div>`}</div>`;
 }
 
 function surveyRecordRows(items, { showCustomer = true } = {}) {
@@ -2640,12 +2652,14 @@ function openDialog(title, body, { submitLabel = "保存", wide = false, extraWi
     errorEl.textContent = "";
     const originalLabel = submitButton.textContent;
     submitButton.disabled = true;
+    submitButton.dataset.submitting = "true";
     submitButton.textContent = "正在保存…";
     try {
       await onSubmit(errorEl);
     } catch (error) {
       errorEl.textContent = error.details?.map?.(item => item.message).join("；") || error.message;
     } finally {
+      delete submitButton.dataset.submitting;
       submitButton.disabled = false;
       submitButton.textContent = originalLabel;
     }
@@ -3713,7 +3727,13 @@ function versionApprovalRows(versions, currentId, { showCurrentLink = false, fal
   return versions.flatMap(version => {
     const actionId = version.canView !== false && (showCurrentLink || version.id !== currentId) ? version.id : null;
     const entries = Array.isArray(version.approvals) ? version.approvals : [];
-    if (version.priceAdjustment) return [{ versionLabel: version.versionLabel, result: "调价已生效", tone: "green", actionId }];
+    if (version.priceAdjustment) {
+      const adjustment = version.priceAdjustment;
+      return [{ versionLabel: version.versionLabel, stage: "价格调整", reviewer: adjustment.operator?.displayName,
+        result: "调价已生效", tone: "green", time: formatTime(adjustment.effectiveAt), comment: adjustment.reason,
+        amountChange: `${formatMoney(adjustment.previousAmountCents)} → ${formatMoney(adjustment.amountCents)}`,
+        isAdjustment: true, actionId, actionText: version.id === currentId ? "当前版本" : "—" }];
+    }
     if (!entries.length) return version.id === currentId ? [] : [{ versionLabel: version.versionLabel, result: "尚无审批", actionId }];
     return entries.map(item => ({
       versionLabel: version.versionLabel, stage: approvalStageLabels[item.stage] || fallbackStage,
@@ -3725,14 +3745,15 @@ function versionApprovalRows(versions, currentId, { showCurrentLink = false, fal
 
 function approvalRecordPanel({ status, tone, current, rows, actions = "", note = "", actionAttribute, actionLabel, objectLabel,
   title = "审批记录", ariaLabel = "", commentLabel = "查看完整审批备注",
+  columnLabels = { stage: "审核环节", reviewer: "审核人", result: "审核结果", time: "审核时间" },
   empty = "尚无审批记录，发送后将自动记录审核人、审核时间和备注。" }) {
   const badge = `<span class="tag ${tone}">${escapeHtml(status)}</span>`;
   return `<section class="quote-approval-panel"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ""}><div class="quote-approval-heading"><div><span class="section-kicker">内部审核留痕</span><h2>${escapeHtml(title)}</h2></div>${actions ? `<div class="actions">${badge}${actions}</div>` : badge}</div><div class="quote-approval-current">${escapeHtml(current)}</div>${note}${rows.length ? `<div class="table-wrap"><table class="quote-approval-records">
     <colgroup><col class="quote-col-version" /><col class="quote-col-stage" /><col class="quote-col-reviewer" /><col class="quote-col-result" /><col class="quote-col-time" /><col /><col class="quote-col-action" /></colgroup>
-    <thead><tr><th>版本</th><th>审核环节</th><th>审核人</th><th>审核结果</th><th>审核时间</th><th>备注</th><th>操作</th></tr></thead><tbody>${rows.map(row => {
+    <thead><tr><th>版本</th><th>${escapeHtml(columnLabels.stage)}</th><th>${escapeHtml(columnLabels.reviewer)}</th><th>${escapeHtml(columnLabels.result)}</th><th>${escapeHtml(columnLabels.time)}</th><th>备注</th><th>操作</th></tr></thead><tbody>${rows.map(row => {
       const comment = String(row.comment || "");
       const action = row.actionId ? `<button class="button small quote-record-file" type="button" ${actionAttribute}="${escapeHtml(row.actionId)}"${objectLabel ? ` aria-label="查看 ${escapeHtml(row.versionLabel)} 的${objectLabel}"` : ""}>${escapeHtml(actionLabel)}</button>` : escapeHtml(row.actionText || "—");
-      return `<tr><td data-label="版本">${escapeHtml(row.versionLabel)}</td><td data-label="审核环节">${escapeHtml(row.stage || "—")}</td><td data-label="审核人">${escapeHtml(row.reviewer || "—")}</td><td data-label="审核结果">${row.tone ? `<span class="tag ${row.tone}">${escapeHtml(row.result)}</span>` : escapeHtml(row.result)}</td><td data-label="审核时间">${escapeHtml(row.time || "—")}</td><td class="quote-record-comment-cell" data-label="备注">${comment.trim() ? `<button class="text-button quote-record-comment" type="button" data-quote-comment aria-label="${escapeHtml(commentLabel)}">${escapeHtml(comment)}</button>` : "—"}</td><td class="quote-record-action" data-label="操作">${action}</td></tr>`;
+      return `<tr${row.isAdjustment ? ` class="quote-record-adjustment"` : ""}><td data-label="版本">${escapeHtml(row.versionLabel)}</td><td data-label="${escapeHtml(columnLabels.stage)}">${escapeHtml(row.stage || "—")}</td><td data-label="${escapeHtml(columnLabels.reviewer)}">${escapeHtml(row.reviewer || "—")}</td><td data-label="${escapeHtml(columnLabels.result)}">${row.tone ? `<span class="tag ${row.tone}">${escapeHtml(row.result)}</span>` : escapeHtml(row.result)}</td><td data-label="${escapeHtml(columnLabels.time)}">${escapeHtml(row.time || "—")}</td><td class="quote-record-comment-cell" data-label="备注"><div class="quote-record-detail">${comment.trim() ? `<button class="text-button quote-record-comment" type="button" data-quote-comment aria-label="${escapeHtml(commentLabel)}">${escapeHtml(comment)}</button>` : "—"}${row.amountChange ? `<small class="quote-record-amount-change">${escapeHtml(row.amountChange)}</small>` : ""}</div></td><td class="quote-record-action" data-label="操作">${action}</td></tr>`;
     }).join("")}</tbody></table></div>` : `<div class="empty compact">${escapeHtml(empty)}</div>`}</section>`;
 }
 
@@ -3767,10 +3788,12 @@ function quoteApprovalTimeline(quote, { showCurrentQuoteLink = false, adjustment
   const previous = history.at(-1);
   const pendingText = ["PENDING_MANAGER", "PENDING_VP"].includes(quote.status) && currentStage
     ? `当前待${currentStage}${pendingReviewer ? `（${pendingReviewer}）` : ""}`
-    : adjustment ? "本版价格已更新，原审批记录见历史版本"
+    : adjustment ? `${quote.versionLabel} 已免审生效，原审批记录保留在历史版本。`
     : quote.status === "APPROVED" ? "审批已全部完成" : ["MANAGER_RETURNED", "VP_RETURNED"].includes(quote.status) ? "审批已退回" : previous && ["MANAGER_RETURNED", "VP_RETURNED"].includes(previous.status) ? `上版 ${previous.versionLabel} 已退回；当前版本修改后可重新发送` : previous?.status === "APPROVED" ? `上版 ${previous.versionLabel} 已生效，当前为调价新版本` : "报价尚未发送审批";
   const tone = quote.status === "APPROVED" ? "green" : ["MANAGER_RETURNED", "VP_RETURNED"].includes(quote.status) ? "red" : "orange";
-  return `${researchPanel}${requirementPanel}${technicalPanel}${adjustmentPanel}${approvalRecordPanel({ status: quoteStatusLabel(quote), tone, current: pendingText, rows,
+  return `${researchPanel}${requirementPanel}${technicalPanel}${approvalRecordPanel({ status: quoteStatusLabel(quote), tone, current: pendingText, rows,
+    title: "审批与调价记录", commentLabel: "查看完整审批备注或调价原因",
+    columnLabels: { stage: "处理环节", reviewer: "处理人", result: "处理结果", time: "处理时间" },
     actionAttribute: "data-quote-view", actionLabel: "查看报价", objectLabel: "报价单" })}`;
 }
 

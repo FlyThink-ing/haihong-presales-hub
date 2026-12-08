@@ -284,7 +284,12 @@ test("终审报价涨价和降价都直接生效，保留原审批并可被合�
   assert.equal(next.body.finalDiscountCents, 11_000_000);
   assert.equal(next.body.priceAdjustment.previousVersionId, current.id);
   assert.equal(next.body.priceAdjustment.approvedVersionId, quote.id);
-  assert.equal(next.body.versionHistory.find(item => item.id === current.id).priceAdjustment, true);
+  const adjustmentHistory = next.body.versionHistory.find(item => item.id === current.id);
+  assert.deepEqual(adjustmentHistory.priceAdjustment, current.priceAdjustment);
+  assert.equal(adjustmentHistory.priceAdjustment.operator.displayName, f.salesA.displayName);
+  assert.equal(adjustmentHistory.priceAdjustment.effectiveAt, current.lockedAt);
+  assert.deepEqual(adjustmentHistory.approvals, []);
+  assert.deepEqual(next.body.versionHistory.find(item => item.id === quote.id).approvals, before.approvals);
   assert.deepEqual(next.body.approvals, []);
   assert.deepEqual((await api.request(f.salesA, `/api/attachment-snapshots/${next.body.attachments.items[0].id}/download`)).body, raisedPdf);
   assert.equal((await api.request(f.salesA, `${newContract}/approved-quotes`)).body.items[0].versionId, next.body.id);

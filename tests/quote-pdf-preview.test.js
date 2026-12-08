@@ -117,7 +117,7 @@ test("调研 PDF 超过 100 页时分批加载，后续页面仍可查看", asyn
   }
 });
 
-test("仅放大窗口内的滚轮缩放 PDF，保留鼠标位置、限制比例，清晰重绘而不重载文件", async () => {
+test("PDF 页数与按钮共用工具栏，点击按 10% 调整到 20%–120%，滚轮不改变比例", async () => {
   const previous = globalThis.IntersectionObserver;
   const previousPixelRatio = globalThis.devicePixelRatio;
   globalThis.IntersectionObserver = undefined;
@@ -137,11 +137,11 @@ test("仅放大窗口内的滚轮缩放 PDF，保留鼠标位置、限制比例�
     remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
     setAttribute(name, value) { this.attributes[name] = value; }
     getContext() { return {}; }
-    get clientWidth() { return this === pages || this.parent === pages ? 600 * Number(pages.style["--pdf-zoom"] || 1) : 600; }
+    get clientWidth() { return this === pages || this.parent === pages ? 1600 * Number(pages.style["--pdf-zoom"] || 1) : 1600; }
     get clientHeight() { return 420; }
     getBoundingClientRect() {
       if (this === pages) return { left: 20 - viewport.scrollLeft, top: 100 - viewport.scrollTop, width: this.clientWidth, height: this.clientWidth * 4 / 3 };
-      return { left: 20, top: 100, width: 600, height: 420 };
+      return { left: 20, top: 100, width: 1600, height: 420 };
     }
     addEventListener(type, handler, options) { this.listeners.set(type, { handler, options }); }
     removeEventListener(type) { this.listeners.delete(type); }
@@ -171,20 +171,33 @@ test("仅放大窗口内的滚轮缩放 PDF，保留鼠标位置、限制比例�
     initializeInlinePdfViewers(root, { loadLibrary: async () => library });
     await new Promise(resolve => setImmediate(resolve));
     viewport = host.children.find(node => node.className === "quote-pdf-viewport");
-    const controls = host.children.find(node => node.className === "quote-pdf-zoom");
+    const toolbar = host.children.find(node => node.className === "quote-pdf-toolbar");
+    const controls = toolbar.children.find(node => node.className === "quote-pdf-zoom");
     const [minus, reset, plus] = controls.children;
-    assert.equal(viewport.listeners.get("wheel").options.passive, false);
+    assert.equal(status.parent, toolbar);
+    assert.equal(toolbar.children.length, 2);
+    assert.equal(viewport.listeners.has("wheel"), false);
     assert.equal(viewport.wheel(-100).prevented, false);
     assert.equal(reset.textContent, "100%");
     const initialCanvas = pages.children[0].children[0];
-    dialog.maximized = true; refreshInlinePdfViewers(root);
-    assert.equal(viewport.wheel(-100).prevented, true);
-    assert.equal(reset.textContent, "122%");
-    assert.ok(Math.abs(viewport.scrollLeft - 66) < 1);
-    assert.ok(Math.abs(viewport.scrollTop - 44) < 1);
-    for (let i = 0; i < 20; i++) viewport.wheel(-100, 1);
-    assert.equal(reset.textContent, "300%");
+    for (const expected of [90, 80, 70, 60, 50, 40, 30, 20]) {
+      minus.click(); assert.equal(reset.textContent, `${expected}%`);
+    }
+    assert.equal(minus.disabled, true);
+    minus.click(); assert.equal(reset.textContent, "20%");
+    assert.equal(pages.style["--pdf-zoom"], "0.2");
+    assert.equal(viewport.wheel(-100).prevented, false);
+    assert.equal(reset.textContent, "20%");
+    reset.click(); assert.equal(reset.textContent, "100%");
+    plus.click(); assert.equal(reset.textContent, "110%");
+    plus.click(); assert.equal(reset.textContent, "120%");
     assert.equal(plus.disabled, true);
+    plus.click(); assert.equal(reset.textContent, "120%");
+    assert.equal(pages.style["--pdf-zoom"], "1.2");
+    dialog.maximized = true; refreshInlinePdfViewers(root);
+    assert.equal(viewport.wheel(-100).prevented, false);
+    assert.equal(viewport.wheel(100, 1).prevented, false);
+    assert.equal(reset.textContent, "120%");
     await new Promise(resolve => setTimeout(resolve, 190));
     assert.equal(loads, 1);
     assert.ok(renders >= 2);
@@ -193,11 +206,10 @@ test("仅放大窗口内的滚轮缩放 PDF，保留鼠标位置、限制比例�
     assert.ok(zoomedCanvas.width > 900);
     assert.ok(zoomedCanvas.width * zoomedCanvas.height <= 6000000);
     assert.ok(Math.max(zoomedCanvas.width, zoomedCanvas.height) <= 2500);
-    for (let i = 0; i < 20; i++) viewport.wheel(100);
-    assert.equal(reset.textContent, "50%");
-    assert.equal(minus.disabled, true);
     reset.click(); assert.equal(reset.textContent, "100%");
-    plus.click(); assert.equal(reset.textContent, "120%");
+    assert.equal(plus.disabled, false);
+    assert.equal(minus.disabled, false);
+    plus.click(); assert.equal(reset.textContent, "110%");
     dialog.maximized = false; refreshInlinePdfViewers(root);
     assert.equal(reset.textContent, "100%");
     assert.equal(viewport.scrollLeft, 0);
@@ -210,6 +222,7 @@ test("仅放大窗口内的滚轮缩放 PDF，保留鼠标位置、限制比例�
     assert.equal(viewport.listeners.size, 0);
     assert.equal(destroyed, true);
     assert.equal(pages.parent, host);
+    assert.equal(status.parent, host);
     assert.equal(pages.style["--pdf-zoom"], undefined);
   } finally {
     disposeInlinePdfViewers(root);

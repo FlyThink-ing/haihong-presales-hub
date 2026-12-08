@@ -12,6 +12,7 @@ const task = pdfjs.getDocument({
   standardFontDataUrl: `${packageRoot}/standard_fonts/`, verbosity: 0
 });
 
+let response;
 try {
   const pdf = await task.promise;
   if (!pdf.numPages || pdf.numPages > 100) throw Object.assign(new Error("too many pages"), { safeCode: "QUOTE_PDF_TOO_COMPLEX" });
@@ -33,11 +34,19 @@ try {
     if (result.emailEnd !== null) break;
   }
   if (!result?.units.length) throw Object.assign(new Error("no text layer"), { safeCode: "QUOTE_PDF_NO_TEXT" });
-  process.send({ ok: true, result });
+  response = { ok: true, result };
 } catch (error) {
   const code = error.safeCode || (error.name === "PasswordException" ? "QUOTE_PDF_PASSWORD_REQUIRED" : "QUOTE_PDF_INVALID");
-  process.send({ ok: false, code });
+  response = { ok: false, code };
 } finally {
   await task.destroy().catch(() => {});
-  process.disconnect();
+}
+
+// Large replies can require multiple IPC writes. Keep the channel open until send completes.
+try {
+  await new Promise((resolve, reject) => {
+    process.send(response, error => error ? reject(error) : resolve());
+  });
+} finally {
+  if (process.connected) process.disconnect();
 }

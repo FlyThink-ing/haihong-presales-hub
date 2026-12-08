@@ -171,3 +171,43 @@ test("弹出子窗口时暂停父窗口自动保存，返回后保留并继续�
   assert.equal(controller.getState().pending, false);
   controller.dispose();
 });
+
+test("关闭前的 flush 等待保存期间继续输入的所有版本，最后一版不会遗漏", async t => {
+  const payloads = [], releases = [];
+  let value = "第一版", completed = false;
+  const controller = createDraftAutosave({
+    collect: () => ({ value }),
+    save: payload => new Promise(resolve => { payloads.push(payload); releases.push(() => resolve({ draftEtag: payload.expectedDraftEtag + 1 })); }),
+    setTimer: () => ({}), clearTimer() {}
+  });
+  t.after(() => { controller.dispose(); releases.forEach(release => release()); });
+  controller.markDirty();
+  const flushing = controller.flush().then(result => { completed = true; return result; });
+  await new Promise(resolve => setImmediate(resolve));
+  value = "第二版"; controller.markDirty(); releases[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(payloads.length, 2, "首次保存期间的修改也必须继续保存");
+  value = "第三版"; controller.markDirty(); releases[1]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(completed, false, "最后一版仍未保存，不能让关闭流程继续");
+  assert.deepEqual(payloads.map(payload => payload.value), ["第一版", "第二版", "第三版"]);
+  releases[2]();
+  const saved = await flushing;
+  assert.equal(saved.pending, false);
+  assert.equal(saved.etag, 3);
+});
+
+test("保存函数同步抛错后仍保留未保存内容，并能再次保存", async () => {
+  let fail = true;
+  const controller = createDraftAutosave({ collect: () => ({ value: "待保存内容" }),
+    save: () => { if (fail) throw new Error("synthetic synchronous save failure"); return { draftEtag: 1 }; },
+    setTimer: () => ({}), clearTimer() {}
+  });
+  controller.markDirty();
+  await assert.rejects(controller.flush(), /synthetic synchronous save failure/);
+  assert.equal(controller.getState().saving, false);
+  assert.equal(controller.getState().dirty, true);
+  fail = false;
+  assert.equal((await controller.flush()).pending, false);
+  controller.dispose();
+});

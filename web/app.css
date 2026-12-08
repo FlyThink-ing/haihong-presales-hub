@@ -524,14 +524,13 @@ td { padding: 12px; border-top: 1px solid #e5eaee; }
 .quote-pdf-preview { padding: 12px; background: #eef2f6; }
 .quote-pdf-status { display: block; padding: 4px 6px 12px; color: #65758a; font-size: 13px; }
 .quote-pdf-fallback { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.quote-pdf-pages { display: grid; gap: 12px; }
-.quote-pdf-viewport { min-width: 0; }
-.quote-pdf-zoom { display: none; align-items: center; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; }
-.quote-pdf-zoom span { color: #65758a; font-size: 12px; }
+.quote-pdf-pages { display: grid; gap: 12px; width: calc(100% * var(--pdf-zoom, 1)); margin-inline: auto; }
+.quote-pdf-viewport { min-width: 0; overflow: auto; }
+.quote-pdf-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; }
+.quote-pdf-toolbar .quote-pdf-status { padding: 0; }
+.quote-pdf-zoom { display: flex; align-items: center; flex-shrink: 0; gap: 6px; }
 .quote-pdf-zoom button { min-width: 36px; }
-.is-maximized .quote-pdf-zoom { display: flex; }
 .is-maximized .quote-pdf-viewport { max-height: max(160px, calc(100vh - 240px)); max-height: max(160px, calc(100dvh - 240px)); overflow: auto; overscroll-behavior: contain; }
-.is-maximized .quote-pdf-pages { width: calc(100% * var(--pdf-zoom, 1)); margin-inline: auto; }
 .quote-pdf-more { display: block; margin: 12px auto 0; }
 .quote-pdf-page { display: grid; place-items: center; width: 100%; aspect-ratio: 210 / 297; background: #fff; color: #65758a; box-shadow: 0 1px 6px #1d35531a; }
 .quote-pdf-page canvas { display: block; width: 100%; height: auto; }
@@ -653,7 +652,11 @@ td { padding: 12px; border-top: 1px solid #e5eaee; }
 .quote-approval-records .quote-col-time { width: 200px; }
 .quote-approval-records .quote-col-action { width: 112px; }
 .quote-approval-records th, .quote-approval-records td:not(.quote-record-comment-cell) { white-space: nowrap; }
-.quote-approval-records td[data-label="审核人"], .quote-approval-records td[data-label="审核时间"] { white-space: normal; overflow-wrap: anywhere; }
+.quote-approval-records td[data-label="审核人"], .quote-approval-records td[data-label="审核时间"], .quote-approval-records td[data-label="处理人"], .quote-approval-records td[data-label="处理时间"] { white-space: normal; overflow-wrap: anywhere; }
+.quote-approval-records .quote-record-adjustment { background: #edf5fc; }
+.quote-record-detail { flex: 1 1 auto; min-width: 0; }
+.quote-record-adjustment .quote-record-comment { white-space: normal; overflow-wrap: anywhere; }
+.quote-record-amount-change { display: block; margin-top: 4px; color: #285d8d; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .quote-record-comment { display: block; width: 100%; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .quote-record-file { white-space: nowrap; }
 .quote-comment-hint {

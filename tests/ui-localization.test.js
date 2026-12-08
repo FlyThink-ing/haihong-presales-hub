@@ -319,7 +319,7 @@ test("审批记录关联各版本报价，且不为无权限版本显示查看�
     { id: "restricted", versionLabel: "V3.0", status: "MANAGER_RETURNED", canView: false, approvals: [{ stage: "MANAGER", decision: "REJECTED", approver: { displayName: "另一审核人" }, comment: "退回" }] }
   ] };
   const html = vm.runInContext("quoteApprovalTimeline(quote)", context);
-  assert.match(html, /审批记录/);
+  assert.match(html, /审批与调价记录/);
   assert.ok(html.indexOf('aria-label="研发信息"') < html.indexOf('class="quote-approval-panel"'));
   assert.match(html, /虚构研发/);
   assert.match(html, /¥1234\.56/);
@@ -460,7 +460,8 @@ test("调整价格直接显示研发信息和已有调价，报价详情仍保�
   assert.match(full, /查看技术评审/);
   assert.match(full, /原审批意见/);
   assert.match(full, /aria-label="研发信息"/);
-  assert.match(full, /aria-label="调价记录"/);
+  assert.match(full, /<h2>审批与调价记录<\/h2>/);
+  assert.match(full, /价格调整[\s\S]*虚构经办人[\s\S]*&lt;虚构调价原因&gt;[\s\S]*¥100000\.00 → ¥90000\.00/);
   context.quote.canViewSurveyReview = false;
   const restricted = vm.runInContext("quoteApprovalTimeline(quote)", context);
   assert.match(restricted, /无查看权限/);

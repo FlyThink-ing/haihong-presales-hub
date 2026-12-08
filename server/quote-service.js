@@ -175,7 +175,7 @@ function versionView(db, versionId, actor = null) {
       : [QUOTE_APPROVAL_STAGES.MANAGER, QUOTE_APPROVAL_STAGES.GENERAL_MANAGER, QUOTE_APPROVAL_STAGES.VP];
   const versionHistory = db.prepare(`
     SELECT id, revision, status, approval_stage, created_at, submitted_at,
-      COALESCE(json_extract(snapshot_json, '$.priceAdjustment.effectiveAt'), json_extract(snapshot_json, '$.commercialDiscount.effectiveAt')) IS NOT NULL AS price_adjusted
+      COALESCE(json_extract(snapshot_json, '$.priceAdjustment'), json_extract(snapshot_json, '$.commercialDiscount')) AS price_adjustment_json
     FROM quote_versions
     WHERE quote_id = ? AND revision < ?
     ORDER BY revision
@@ -184,7 +184,7 @@ function versionView(db, versionId, actor = null) {
     revision: item.revision,
     versionLabel: `V${item.revision}.0`,
     status: item.status,
-    ...(item.price_adjusted ? { priceAdjustment: true } : {}),
+    ...(item.price_adjustment_json ? { priceAdjustment: JSON.parse(item.price_adjustment_json) } : {}),
     createdAt: item.created_at,
     submittedAt: item.submitted_at,
     ...(actor ? { canView: canViewVersion(actor, version.owner_id) } : {}),

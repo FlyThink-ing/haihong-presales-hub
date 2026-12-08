@@ -6,7 +6,7 @@ async function loadPdfLibrary() {
   return pdfLibrary;
 }
 
-function initializePdfZoom(host, container, state) {
+function initializePdfZoom(host, container, status, state) {
   const dialog = host.closest?.(".dialog");
   if (!dialog) return;
   const viewport = host.ownerDocument.createElement("div");
@@ -24,48 +24,41 @@ function initializePdfZoom(host, container, state) {
   const minus = button("缩小 PDF", "−");
   const reset = button("重置 PDF 缩放", "100%");
   const plus = button("放大 PDF", "+");
-  const hint = host.ownerDocument.createElement("span");
-  hint.textContent = "滚轮缩放 · 拖动滚动条查看";
-  controls.append(minus, reset, plus, hint);
-  viewport.before(controls);
-  let zoom = 1;
-  const setZoom = (value, pointer) => {
-    const next = Math.max(0.5, Math.min(3, Math.round(value * 100) / 100));
-    if (next === zoom) return;
+  controls.append(minus, reset, plus);
+  const toolbar = host.ownerDocument.createElement("div");
+  toolbar.className = "quote-pdf-toolbar";
+  status.before(toolbar);
+  toolbar.append(status, controls);
+  let zoom = 100;
+  const setZoom = value => {
+    const next = Math.max(20, Math.min(120, Math.round(value)));
+    if (state.stopped || next === zoom) return;
     const rect = viewport.getBoundingClientRect();
     const before = container.getBoundingClientRect();
-    const x = pointer?.clientX ?? rect.left + viewport.clientWidth / 2;
-    const y = pointer?.clientY ?? rect.top + viewport.clientHeight / 2;
+    const x = rect.left + viewport.clientWidth / 2;
+    const y = rect.top + viewport.clientHeight / 2;
     const relativeX = before.width ? (x - before.left) / before.width : 0;
     const relativeY = before.height ? (y - before.top) / before.height : 0;
     zoom = next;
-    container.style.setProperty("--pdf-zoom", String(zoom));
-    reset.textContent = `${Math.round(zoom * 100)}%`;
-    minus.disabled = zoom <= 0.5; plus.disabled = zoom >= 3;
+    container.style.setProperty("--pdf-zoom", String(zoom / 100));
+    reset.textContent = `${zoom}%`;
+    minus.disabled = zoom <= 20; plus.disabled = zoom >= 120;
     const after = container.getBoundingClientRect();
     viewport.scrollLeft += after.left + relativeX * after.width - x;
     viewport.scrollTop += after.top + relativeY * after.height - y;
     state.scheduleRedraw?.();
   };
-  const wheel = event => {
-    if (state.stopped || !dialog.classList.contains("is-maximized") || !state.document || !event.deltaY) return;
-    event.preventDefault();
-    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
-    setZoom(zoom * Math.exp(-Math.max(-100, Math.min(100, delta)) * 0.002), event);
-  };
-  const onMinus = () => setZoom(zoom / 1.2);
-  const onPlus = () => setZoom(zoom * 1.2);
-  const onReset = () => setZoom(1);
-  viewport.addEventListener("wheel", wheel, { passive: false });
+  const onMinus = () => setZoom(zoom - 10);
+  const onPlus = () => setZoom(zoom + 10);
+  const onReset = () => setZoom(100);
   minus.addEventListener("click", onMinus); plus.addEventListener("click", onPlus); reset.addEventListener("click", onReset);
   state.refreshZoom = () => {
-    if (!dialog.classList.contains("is-maximized")) { setZoom(1); viewport.scrollLeft = 0; }
+    if (!dialog.classList.contains("is-maximized")) { setZoom(100); viewport.scrollLeft = 0; }
     state.scheduleRedraw?.();
   };
   state.disposeZoom = () => {
-    viewport.removeEventListener("wheel", wheel);
     minus.removeEventListener("click", onMinus); plus.removeEventListener("click", onPlus); reset.removeEventListener("click", onReset);
-    controls.remove(); viewport.replaceWith(container); container.style.removeProperty("--pdf-zoom");
+    controls.remove(); toolbar.replaceWith(status); viewport.replaceWith(container); container.style.removeProperty("--pdf-zoom");
   };
 }
 
@@ -77,7 +70,7 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
     activePreviews.set(host, state);
     const status = host.querySelector("[data-pdf-status]");
     const container = host.querySelector("[data-pdf-pages]");
-    initializePdfZoom(host, container, state);
+    initializePdfZoom(host, container, status, state);
     const showFallback = () => {
       if (state.stopped || state.fallback) return;
       const actions = host.ownerDocument.createElement("div");
