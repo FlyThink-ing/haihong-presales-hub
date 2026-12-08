@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import test from "node:test";
 import { changeUserManager, login, resetUserPassword, setUserActive, updateOwnProfile } from "../server/auth-service.js";
 import { listCustomers } from "../server/customer-service.js";
-import { addCustomerAndProject, setupBase } from "./test-utils.js";
+import { addCustomerAndProject, setupBase, startTestApi } from "./test-utils.js";
 
 test("每名售前只有一名当前负责人，变更时保留完整历史并立即改变管理范围", () => {
   const { db, admin, manager, managerOther, generalManager, salesA } = setupBase();
@@ -66,3 +66,23 @@ test("用户维护本人手机和邮箱后可由会话安全回读并留下审�
   }
 });
 
+
+
+test("创建账号和重置密码的空值、类型错误及短密码返回400且不改变账号会话", async t => {
+  const f = setupBase();
+  const api = await startTestApi(f.db, f.admin, [f.admin, f.salesA]);
+  t.after(async () => { await api.close(); f.db.close(); });
+  const usersBefore = f.db.prepare("SELECT COUNT(*) AS n FROM users").get().n;
+  const resetsBefore = f.db.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'USER_PASSWORD_RESET'").get().n;
+  for (const invalid of [undefined, null, "", "short", 123456789012]) {
+    const created = await api.request(f.admin, "/api/users", "POST", { username: "invalid-new-user", displayName: "虚构账号", role: "PRESALES", managerId: f.generalManager.id, password: invalid });
+    assert.equal(created.status, 400);
+    assert.equal(created.body.error.code, "PASSWORD_INVALID");
+    const reset = await api.request(f.admin, `/api/users/${f.salesA.id}/reset-password`, "POST", { newPassword: invalid });
+    assert.equal(reset.status, 400);
+    assert.equal(reset.body.error.code, "PASSWORD_INVALID");
+    assert.equal((await api.request(f.salesA, "/api/auth/session")).status, 200);
+  }
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM users").get().n, usersBefore);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'USER_PASSWORD_RESET'").get().n, resetsBefore);
+});

@@ -156,7 +156,7 @@ test("上传报价送审直接展示原件和审批记录，不要求手动检�
       throw new Error(`意外请求 ${route}`);
     },
     openDialog: (title, html, options) => { dialog = { title, html, options }; },
-    quoteReviewPanel, quoteBindingPanel: () => "",
+    quoteReviewPanel, quoteBindingPanel: () => "", quotePreviewOptions: () => ({ maximizable: true }),
     quoteSurveyReviewSelector: () => "本次报价范围的技术评审", bindQuoteSurveyReviewSelector() {}, selectedQuoteSurveyReview: reviews => ({ surveyReviewId: reviews[0].id }),
     escapeHtml: value => String(value), quotePaperContent: () => "报价原文件", quoteHandoffSection: () => "", quoteVersionArchive: () => "", quoteApprovalTimeline: () => "", attachmentBlock: () => "", quoteUploadedWordSource: () => "",
     closeDialog() {}, showToast() {}, refreshQuoteContext: async () => {}

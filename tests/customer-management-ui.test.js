@@ -96,47 +96,57 @@ test("客户管理突出登记日期区间并固定档案弹窗视口", () => {
   assert.match(cssSource, /@media \(max-width: 520px\)[\s\S]*\.customer-filter-primary, \.customer-filter-secondary \{ grid-template-columns: 1fr; \}/);
 });
 
-test("售前新增客户自动归属本人，管理员与经理选择售前负责人", async () => {
+test("新增客户使用实际表单字段校验，售前自动归属且管理人员选择负责人", async () => {
   const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
-  const escape = source.match(/function escapeHtml\([\s\S]*?\n\}/)?.[0];
   const customerDialog = source.match(/async function openCustomerDialog\([\s\S]*?\n\}/)?.[0];
-  assert.ok(escape && customerDialog);
+  const dictionaryField = source.match(/function customerDictionaryField\([\s\S]*?\n\}/)?.[0];
+  assert.ok(customerDialog && dictionaryField);
   const values = {
     "customer-new-name": "虚构客户", "customer-new-short": "", "customer-new-owner": "",
-    "customer-new-registered-on": "2026-11-10", "customer-new-status": "初期接洽",
+    "customer-new-registered-on": "2026-12-08", "customer-new-relationship": "POTENTIAL",
     "customer-new-source": "虚构来源", "customer-new-type": "虚构类型", "customer-new-industry": "制造业",
+    "customer-new-industry-custom": "", "customer-new-group": "", "customer-new-address": "",
     "customer-new-province": "河南省", "customer-new-city": "鹤壁市", "customer-new-need": "虚构需求"
   };
   let dialog, submitted;
   const requests = [];
-  const context = vm.createContext({
+  const context = customerFieldRendering();
+  Object.assign(context, {
     state: { user: { id: "sale-a", role: "PRESALES", displayName: "虚构售前" }, page: "customers" },
-    document: { querySelector: selector => ({ value: values[selector.slice(1)] }) },
+    document: {
+      querySelector: selector => ({ value: values[selector.slice(1)] }),
+      querySelectorAll: selector => selector === 'input[name="customer-new-industry"]:checked' ? [{ value: values["customer-new-industry"] }] : []
+    },
     api: async (route, options) => {
       requests.push(route);
       if (route === "/api/assignable-users") return { items: [{ id: "sale-b", displayName: "另一售前" }] };
-      if (route === "/api/customer-dictionaries") return { items: [] };
+      if (route === "/api/customer-dictionaries") return { items: [{ kind: "SOURCE", value: "虚构来源" }, { kind: "TYPE", value: "虚构类型" }] };
       if (route === "/api/customers") { submitted = JSON.parse(options.body); return { id: "customer" }; }
       throw new Error(`意外请求 ${route}`);
     },
-    localDateTimeValue: () => "2026-11-10T10:00", customerDictionaryField: () => "", chinaRegionFields: () => "",
-    customerFormFields: (_prefix, _customer, _dictionary, ownerField) => ownerField,
-    readCustomerForm: () => ({
-      fullName: values["customer-new-name"], shortName: "", registeredOn: values["customer-new-registered-on"],
-      status: values["customer-new-status"], source: values["customer-new-source"], customerType: values["customer-new-type"],
-      province: values["customer-new-province"], city: values["customer-new-city"], needSummary: values["customer-new-need"], industries: [values["customer-new-industry"]]
-    }),
-    bindCustomerForm: () => {},
-    bindChinaRegionSelects: () => {}, openDialog: (title, html, options) => { dialog = { title, html, options }; },
+    localDateTimeValue: () => "2026-12-08T10:00", bindCustomerForm: () => {},
+    openDialog: (title, html, options) => { dialog = { title, html, options }; },
     closeDialog: () => {}, showToast: () => {}, go: async () => {}
   });
-  vm.runInContext(`${escape}\n${customerDialog}`, context);
+  vm.runInContext(`${dictionaryField}\n${customerDialog}`, context);
   await context.openCustomerDialog();
   assert.match(dialog.html, /value="虚构售前" readonly/);
-  assert.doesNotMatch(dialog.html, /<select id="customer-new-owner">/);
+  assert.match(dialog.html, /id="customer-new-relationship"/);
+  assert.doesNotMatch(dialog.html, /id="customer-new-status"|<select id="customer-new-owner">/);
   assert.ok(!requests.includes("/api/assignable-users"));
+  values["customer-new-need"] = " \n ";
+  await assert.rejects(() => dialog.options.onSubmit(), /请填写客户需求/);
+  assert.equal(submitted, undefined);
+  assert.equal(values["customer-new-name"], "虚构客户");
+  values["customer-new-need"] = "虚构需求";
+  values["customer-new-relationship"] = "";
+  await assert.rejects(() => dialog.options.onSubmit(), /请填写合作关系/);
+  assert.equal(submitted, undefined);
+  values["customer-new-relationship"] = "POTENTIAL";
   await dialog.options.onSubmit();
   assert.equal(submitted.ownerId, "sale-a");
+  assert.equal(submitted.relationshipStatus, "POTENTIAL");
+  assert.ok(!Object.hasOwn(submitted, "status"));
 
   for (const role of ["ADMIN", "MANAGER"]) {
     context.state.user = { id: `user-${role}`, role, displayName: "虚构管理人员" };

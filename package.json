@@ -1,6 +1,6 @@
 {
   "name": "haihong-presales-hub",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "engines": {
@@ -20,7 +20,8 @@
     "backup": "node scripts/backup.js",
     "backup:restore-drill": "node scripts/restore-backup.js",
     "contract-template:adapt": "node scripts/adapt-production-contract-template.js",
-    "test": "node --test --test-concurrency=1 tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "test:ui": "node scripts/check-ui-workflows.mjs"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",

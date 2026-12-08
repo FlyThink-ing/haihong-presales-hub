@@ -114,7 +114,7 @@ test("无调研时提交窗口可以选择报价单需求，切回调研时仍�
     document: { querySelector: selector => elements[selector.slice(1)] || null },
     api: async (route, init) => { if (init) requests.push({ route, body: JSON.parse(init.body) }); return { binding: null }; },
     openDialog: (_title, html, options) => { dialog = { html, options }; },
-    quotePaperContent: () => "PDF原件", quoteBindingPanel: () => "", quoteHandoffSection: () => "", quoteApprovalTimeline: () => "",
+    quotePaperContent: () => "PDF原件", quoteBindingPanel: () => "", quoteHandoffSection: () => "", quoteApprovalTimeline: () => "", quotePreviewOptions: () => ({ maximizable: true }),
     closeDialog() {}, showToast() {}, refreshQuoteContext: async () => {},
     formatTime: () => "测试时间", surveyReviewLabels: { CONDITIONAL: "有条件可行" }
   });

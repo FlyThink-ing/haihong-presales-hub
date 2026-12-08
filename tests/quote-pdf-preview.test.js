@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { initializeInlinePdfViewers, disposeInlinePdfViewers } from "../web/quote-pdf-preview.js";
+import { initializeInlinePdfViewers, disposeInlinePdfViewers, refreshInlinePdfViewers } from "../web/quote-pdf-preview.js";
 
 test("PDF 原件在页面内逐页渲染，滚出范围释放画布，关闭弹窗销毁任务", async () => {
   const previous = globalThis.IntersectionObserver;
@@ -114,5 +114,106 @@ test("调研 PDF 超过 100 页时分批加载，后续页面仍可查看", asyn
     disposeInlinePdfViewers(root);
   } finally {
     globalThis.IntersectionObserver = previous;
+  }
+});
+
+test("仅放大窗口内的滚轮缩放 PDF，保留鼠标位置、限制比例，清晰重绘而不重载文件", async () => {
+  const previous = globalThis.IntersectionObserver;
+  const previousPixelRatio = globalThis.devicePixelRatio;
+  globalThis.IntersectionObserver = undefined;
+  globalThis.devicePixelRatio = 2;
+  const dialog = { maximized: false, classList: { contains: () => dialog.maximized } };
+  let viewport, pages;
+  class Element {
+    constructor(type) {
+      this.type = type; this.children = []; this.dataset = {}; this.attributes = {}; this.listeners = new Map();
+      this.scrollLeft = 0; this.scrollTop = 0;
+      this.style = { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } };
+    }
+    append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
+    before(node) { node.remove(); node.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this), 0, node); }
+    replaceWith(node) { node.remove(); this.before(node); this.remove(); }
+    replaceChildren(...nodes) { for (const node of [...this.children]) node.remove(); this.append(...nodes); }
+    remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    getContext() { return {}; }
+    get clientWidth() { return this === pages || this.parent === pages ? 600 * Number(pages.style["--pdf-zoom"] || 1) : 600; }
+    get clientHeight() { return 420; }
+    getBoundingClientRect() {
+      if (this === pages) return { left: 20 - viewport.scrollLeft, top: 100 - viewport.scrollTop, width: this.clientWidth, height: this.clientWidth * 4 / 3 };
+      return { left: 20, top: 100, width: 600, height: 420 };
+    }
+    addEventListener(type, handler, options) { this.listeners.set(type, { handler, options }); }
+    removeEventListener(type) { this.listeners.delete(type); }
+    wheel(deltaY, deltaMode = 0) {
+      const event = { deltaY, deltaMode, clientX: 320, clientY: 300, prevented: false, preventDefault() { this.prevented = true; } };
+      this.listeners.get("wheel")?.handler(event); return event;
+    }
+    click() { this.listeners.get("click")?.handler(); }
+  }
+  const status = new Element("span"); pages = new Element("div");
+  const host = new Element("div");
+  host.ownerDocument = { createElement: type => new Element(type) };
+  host.dataset.pdfUrl = "/api/attachments/version/preview";
+  host.closest = () => dialog;
+  host.querySelector = selector => selector === "[data-pdf-status]" ? status : pages;
+  host.append(status, pages);
+  const root = { querySelectorAll: () => [host] };
+  let loads = 0, renders = 0, destroyed = false;
+  const library = { GlobalWorkerOptions: {}, getDocument() {
+    loads++;
+    return { promise: Promise.resolve({ numPages: 1, getPage: async () => ({
+      getViewport: ({ scale }) => ({ width: 600 * scale, height: 600 * scale }),
+      render: () => { renders++; return { promise: Promise.resolve(), cancel() {} }; }, cleanup() {}
+    }) }), destroy: async () => { destroyed = true; } };
+  } };
+  try {
+    initializeInlinePdfViewers(root, { loadLibrary: async () => library });
+    await new Promise(resolve => setImmediate(resolve));
+    viewport = host.children.find(node => node.className === "quote-pdf-viewport");
+    const controls = host.children.find(node => node.className === "quote-pdf-zoom");
+    const [minus, reset, plus] = controls.children;
+    assert.equal(viewport.listeners.get("wheel").options.passive, false);
+    assert.equal(viewport.wheel(-100).prevented, false);
+    assert.equal(reset.textContent, "100%");
+    const initialCanvas = pages.children[0].children[0];
+    dialog.maximized = true; refreshInlinePdfViewers(root);
+    assert.equal(viewport.wheel(-100).prevented, true);
+    assert.equal(reset.textContent, "122%");
+    assert.ok(Math.abs(viewport.scrollLeft - 66) < 1);
+    assert.ok(Math.abs(viewport.scrollTop - 44) < 1);
+    for (let i = 0; i < 20; i++) viewport.wheel(-100, 1);
+    assert.equal(reset.textContent, "300%");
+    assert.equal(plus.disabled, true);
+    await new Promise(resolve => setTimeout(resolve, 190));
+    assert.equal(loads, 1);
+    assert.ok(renders >= 2);
+    assert.equal(initialCanvas.width, 0);
+    const zoomedCanvas = pages.children[0].children[0];
+    assert.ok(zoomedCanvas.width > 900);
+    assert.ok(zoomedCanvas.width * zoomedCanvas.height <= 6000000);
+    assert.ok(Math.max(zoomedCanvas.width, zoomedCanvas.height) <= 2500);
+    for (let i = 0; i < 20; i++) viewport.wheel(100);
+    assert.equal(reset.textContent, "50%");
+    assert.equal(minus.disabled, true);
+    reset.click(); assert.equal(reset.textContent, "100%");
+    plus.click(); assert.equal(reset.textContent, "120%");
+    dialog.maximized = false; refreshInlinePdfViewers(root);
+    assert.equal(reset.textContent, "100%");
+    assert.equal(viewport.scrollLeft, 0);
+    assert.equal(viewport.wheel(-100).prevented, false);
+    plus.click();
+    const renderCount = renders;
+    disposeInlinePdfViewers(root);
+    await new Promise(resolve => setTimeout(resolve, 190));
+    assert.equal(renders, renderCount);
+    assert.equal(viewport.listeners.size, 0);
+    assert.equal(destroyed, true);
+    assert.equal(pages.parent, host);
+    assert.equal(pages.style["--pdf-zoom"], undefined);
+  } finally {
+    disposeInlinePdfViewers(root);
+    globalThis.IntersectionObserver = previous;
+    globalThis.devicePixelRatio = previousPixelRatio;
   }
 });

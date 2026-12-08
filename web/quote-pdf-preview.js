@@ -6,6 +6,69 @@ async function loadPdfLibrary() {
   return pdfLibrary;
 }
 
+function initializePdfZoom(host, container, state) {
+  const dialog = host.closest?.(".dialog");
+  if (!dialog) return;
+  const viewport = host.ownerDocument.createElement("div");
+  viewport.className = "quote-pdf-viewport";
+  container.before(viewport);
+  viewport.append(container);
+  const controls = host.ownerDocument.createElement("div");
+  controls.className = "quote-pdf-zoom";
+  const button = (label, text) => {
+    const element = host.ownerDocument.createElement("button");
+    element.type = "button"; element.className = "button small";
+    element.setAttribute("aria-label", label); element.title = label; element.textContent = text;
+    return element;
+  };
+  const minus = button("缩小 PDF", "−");
+  const reset = button("重置 PDF 缩放", "100%");
+  const plus = button("放大 PDF", "+");
+  const hint = host.ownerDocument.createElement("span");
+  hint.textContent = "滚轮缩放 · 拖动滚动条查看";
+  controls.append(minus, reset, plus, hint);
+  viewport.before(controls);
+  let zoom = 1;
+  const setZoom = (value, pointer) => {
+    const next = Math.max(0.5, Math.min(3, Math.round(value * 100) / 100));
+    if (next === zoom) return;
+    const rect = viewport.getBoundingClientRect();
+    const before = container.getBoundingClientRect();
+    const x = pointer?.clientX ?? rect.left + viewport.clientWidth / 2;
+    const y = pointer?.clientY ?? rect.top + viewport.clientHeight / 2;
+    const relativeX = before.width ? (x - before.left) / before.width : 0;
+    const relativeY = before.height ? (y - before.top) / before.height : 0;
+    zoom = next;
+    container.style.setProperty("--pdf-zoom", String(zoom));
+    reset.textContent = `${Math.round(zoom * 100)}%`;
+    minus.disabled = zoom <= 0.5; plus.disabled = zoom >= 3;
+    const after = container.getBoundingClientRect();
+    viewport.scrollLeft += after.left + relativeX * after.width - x;
+    viewport.scrollTop += after.top + relativeY * after.height - y;
+    state.scheduleRedraw?.();
+  };
+  const wheel = event => {
+    if (state.stopped || !dialog.classList.contains("is-maximized") || !state.document || !event.deltaY) return;
+    event.preventDefault();
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
+    setZoom(zoom * Math.exp(-Math.max(-100, Math.min(100, delta)) * 0.002), event);
+  };
+  const onMinus = () => setZoom(zoom / 1.2);
+  const onPlus = () => setZoom(zoom * 1.2);
+  const onReset = () => setZoom(1);
+  viewport.addEventListener("wheel", wheel, { passive: false });
+  minus.addEventListener("click", onMinus); plus.addEventListener("click", onPlus); reset.addEventListener("click", onReset);
+  state.refreshZoom = () => {
+    if (!dialog.classList.contains("is-maximized")) { setZoom(1); viewport.scrollLeft = 0; }
+    state.scheduleRedraw?.();
+  };
+  state.disposeZoom = () => {
+    viewport.removeEventListener("wheel", wheel);
+    minus.removeEventListener("click", onMinus); plus.removeEventListener("click", onPlus); reset.removeEventListener("click", onReset);
+    controls.remove(); viewport.replaceWith(container); container.style.removeProperty("--pdf-zoom");
+  };
+}
+
 // Render the original PDF locally on the page. Only nearby pages retain their canvas.
 export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary } = {}) {
   for (const host of root.querySelectorAll("[data-quote-pdf-preview]")) {
@@ -14,6 +77,7 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
     activePreviews.set(host, state);
     const status = host.querySelector("[data-pdf-status]");
     const container = host.querySelector("[data-pdf-pages]");
+    initializePdfZoom(host, container, state);
     const showFallback = () => {
       if (state.stopped || state.fallback) return;
       const actions = host.ownerDocument.createElement("div");
@@ -40,10 +104,11 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
           const page = await state.document.getPage(entry.number);
           if (state.stopped || !entry.wanted) { page.cleanup(); return; }
           const base = page.getViewport({ scale: 1 });
-          const scale = Math.min(1.5, 2500 / Math.max(base.width, base.height), Math.sqrt(6000000 / (base.width * base.height)));
+          const desiredScale = Math.max(1.5, (entry.node.clientWidth || 0) * Math.min(globalThis.devicePixelRatio || 1, 2) / base.width);
+          const scale = Math.min(desiredScale, 2500 / Math.max(base.width, base.height), Math.sqrt(6000000 / (base.width * base.height)));
           const viewport = page.getViewport({ scale });
           const canvas = host.ownerDocument.createElement("canvas");
-          canvas.width = Math.max(1, Math.ceil(viewport.width)); canvas.height = Math.max(1, Math.ceil(viewport.height));
+          canvas.width = Math.max(1, Math.floor(viewport.width)); canvas.height = Math.max(1, Math.floor(viewport.height));
           canvas.setAttribute("aria-label", `PDF 第 ${entry.number} 页`);
           entry.node.style.aspectRatio = `${base.width} / ${base.height}`;
           entry.node.replaceChildren(canvas);
@@ -58,7 +123,11 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
             entry.node.textContent = `第 ${entry.number} 页无法显示，请刷新页面重试。`;
             showFallback();
           }
-        }).finally(() => { entry.rendering = false; state.running--; drain(); });
+        }).finally(() => {
+          entry.rendering = false; state.running--;
+          if (entry.redraw && !state.stopped && entry.wanted) { entry.redraw = false; release(entry); state.queue.push(entry); }
+          drain();
+        });
       }
     };
     const release = entry => {
@@ -67,6 +136,18 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
       try { entry.page?.cleanup(); } catch { /* A cancelled renderer may still be unwinding. */ }
       entry.page = null;
       if (entry.canvas) { entry.canvas.width = 0; entry.canvas.height = 0; entry.canvas.remove(); entry.canvas = null; }
+    };
+    state.scheduleRedraw = () => {
+      clearTimeout(state.redrawTimer);
+      state.redrawTimer = setTimeout(() => {
+        if (state.stopped) return;
+        for (const entry of state.pages) {
+          if (!entry.wanted) continue;
+          if (entry.rendering) entry.redraw = true;
+          else { release(entry); state.queue.push(entry); }
+        }
+        drain();
+      }, 150);
     };
     void (async () => {
       const pdfjs = await loadLibrary();
@@ -122,11 +203,16 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
   }
 }
 
+export function refreshInlinePdfViewers(root) {
+  for (const host of root.querySelectorAll("[data-quote-pdf-preview]")) activePreviews.get(host)?.refreshZoom?.();
+}
+
 export function disposeInlinePdfViewers(root) {
   for (const host of root.querySelectorAll("[data-quote-pdf-preview]")) {
     const state = activePreviews.get(host);
     if (!state) continue;
     state.stopped = true; state.observer?.disconnect();
+    clearTimeout(state.redrawTimer); state.disposeZoom?.();
     state.fallback?.remove();
     for (const page of state.pages) {
       try { page.renderTask?.cancel(); } catch { /* The page may have just completed. */ }

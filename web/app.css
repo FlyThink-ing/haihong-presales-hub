@@ -525,6 +525,13 @@ td { padding: 12px; border-top: 1px solid #e5eaee; }
 .quote-pdf-status { display: block; padding: 4px 6px 12px; color: #65758a; font-size: 13px; }
 .quote-pdf-fallback { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .quote-pdf-pages { display: grid; gap: 12px; }
+.quote-pdf-viewport { min-width: 0; }
+.quote-pdf-zoom { display: none; align-items: center; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; }
+.quote-pdf-zoom span { color: #65758a; font-size: 12px; }
+.quote-pdf-zoom button { min-width: 36px; }
+.is-maximized .quote-pdf-zoom { display: flex; }
+.is-maximized .quote-pdf-viewport { max-height: max(160px, calc(100vh - 240px)); max-height: max(160px, calc(100dvh - 240px)); overflow: auto; overscroll-behavior: contain; }
+.is-maximized .quote-pdf-pages { width: calc(100% * var(--pdf-zoom, 1)); margin-inline: auto; }
 .quote-pdf-more { display: block; margin: 12px auto 0; }
 .quote-pdf-page { display: grid; place-items: center; width: 100%; aspect-ratio: 210 / 297; background: #fff; color: #65758a; box-shadow: 0 1px 6px #1d35531a; }
 .quote-pdf-page canvas { display: block; width: 100%; height: auto; }
@@ -691,7 +698,7 @@ tfoot td { background: #f7f9fa; }
 .customer-archive-dialog .dialog-body { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .dialog-head, .dialog-foot { padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .dialog-head { border-bottom: 1px solid var(--line); }
-.dialog-head h2 { margin: 0; font-size: 17px; }
+.dialog-head h2 { min-width: 0; margin: 0; font-size: 17px; overflow-wrap: anywhere; }
 .dialog-body { min-height: 0; padding: 18px; overflow-y: auto; scrollbar-gutter: stable; }
 .dialog-foot { border-top: 1px solid var(--line); justify-content: flex-end; }
 .dialog-foot .form-error { min-height: 0; margin-right: auto; padding: 8px 10px; flex: 1 1 auto; border: 1px solid #eabbb7; border-radius: 6px; color: #a3322b; background: #fff2f0; font-size: 13px; line-height: 1.4; }
@@ -700,6 +707,13 @@ tfoot td { background: #f7f9fa; }
 .dialog-head-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .dialog-maximize { display: inline-flex; align-items: center; gap: 5px; }
 .dialog-maximize svg { flex-shrink: 0; }
+.dialog-download { display: inline-flex; align-items: center; gap: 5px; }
+.dialog-download svg { flex-shrink: 0; }
+.dialog-download-menu { position: relative; }
+.dialog-download-menu summary { list-style: none; cursor: pointer; }
+.dialog-download-menu summary::-webkit-details-marker { display: none; }
+.dialog-download-list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; display: grid; gap: 4px; width: min(320px, calc(100vw - 40px)); max-height: 40vh; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: 7px; background: #fff; box-shadow: 0 6px 20px #1d355326; }
+.dialog-download-list .dialog-download { justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .dialog-maximize[aria-pressed="true"] { color: var(--blue-strong); border-color: #b7cfe6; background: var(--blue-soft); }
 .dialog.quote-editor-dialog.is-maximized,
 .dialog.survey-workbook-dialog.is-maximized { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-height: 100vh; max-height: 100dvh; border-radius: 0; }
@@ -1019,6 +1033,9 @@ tfoot td { background: #f7f9fa; }
 }
 
 @media (max-width: 520px) {
+  .dialog-head { flex-wrap: wrap; }
+  .dialog-head h2 { flex: 1 1 140px; }
+  .dialog-head-actions { margin-left: auto; gap: 6px; }
   .customer-industry-options, .quote-research-fields, .quote-research-panel { grid-template-columns: 1fr; }
   .content { padding: 12px; }
   .action-metrics { grid-template-columns: 1fr; }

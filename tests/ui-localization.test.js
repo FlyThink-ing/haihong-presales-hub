@@ -258,7 +258,7 @@ test("审批通过默认备注可修改，退回必须填写原因且切换时�
       return route.endsWith("/document-review") ? { review: { amountVerification: "UNRECOGNIZED" } } : { id: "quote", sourceKind: "UPLOADED" };
     },
     openDialog: (_title, html, config) => { dialog = { html, config }; }, quotePaperContent: () => "PDF预览", quoteHandoffSection: () => "",
-    quoteApprovalTimeline: () => "审批记录", attachmentBlock: () => "不应显示的附件区域", encodeURIComponent,
+    quoteApprovalTimeline: () => "审批记录", attachmentBlock: () => "不应显示的附件区域", quotePreviewOptions: () => ({ maximizable: true }), encodeURIComponent,
     document: { querySelector: () => panel }, closeDialog() {}, showToast() {}, refreshQuoteContext: async () => {}
   });
   vm.runInContext(fn, context);

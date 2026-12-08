@@ -5,7 +5,7 @@ import { quoteDetailRoundingAdjustment, quoteDetailRoundingAllocations, quoteDet
 import { quoteBoundaryOptions, quoteReviewPanel } from "./quote-document-review.js";
 import { listChinaCities, listChinaProvinces } from "./china-regions.js";
 import { normalizeProvinceName, renderChinaGeoMap, summarizeCustomersByProvince } from "./china-geo-map.js";
-import { initializeInlinePdfViewers, disposeInlinePdfViewers } from "./quote-pdf-preview.js";
+import { initializeInlinePdfViewers, disposeInlinePdfViewers, refreshInlinePdfViewers } from "./quote-pdf-preview.js";
 import { renderTemplateCenter } from "./template-center.js";
 
 const root = document.querySelector("#root");
@@ -294,13 +294,32 @@ function downloadAttachmentSnapshot(snapshotId) {
   link.remove();
 }
 
-function previewAttachment(attachmentId, versionId = "") {
-  const url = `/api/attachments/${encodeURIComponent(attachmentId)}/preview${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`;
-  window.open(url, "_blank", "noopener,noreferrer");
+function fileDownloadActions(files) {
+  if (!files.length) return "";
+  const icon = `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4" /></svg>`;
+  const link = (file, label) => `<a class="button small dialog-download" href="${escapeHtml(file.url)}" download="${escapeHtml(file.name || "")}" title="${escapeHtml(file.name || "下载原件")}">${label}</a>`;
+  if (files.length === 1) return link(files[0], `${icon}<span>下载</span>`);
+  return `<details class="dialog-download-menu"><summary class="button small dialog-download">${icon}<span>下载</span><span aria-hidden="true">▾</span></summary><div class="dialog-download-list" aria-label="选择下载文件">${files.map(file => link(file, escapeHtml(file.name || "附件"))).join("")}</div></details>`;
 }
 
-function previewAttachmentSnapshot(snapshotId) {
-  window.open(`/api/attachment-snapshots/${encodeURIComponent(snapshotId)}/preview`, "_blank", "noopener,noreferrer");
+function quotePreviewOptions(quote) {
+  const snapshot = quote.attachments?.mode === "SNAPSHOT";
+  const files = attachmentItemsFor(quote.attachments, "QUOTE_VERSION", quote.id).map(item => {
+    const file = snapshot ? item : item.currentVersion;
+    const version = !snapshot && file?.id ? `?versionId=${encodeURIComponent(file.id)}` : "";
+    return { name: file?.originalName || "附件", url: `/api/${snapshot ? "attachment-snapshots" : "attachments"}/${encodeURIComponent(item.id)}/download${version}` };
+  });
+  return { extraWide: true, dialogClass: "quote-editor-dialog", maximizable: true, headerActions: fileDownloadActions(files) };
+}
+
+function previewAttachment(attachmentId, versionId = "", mimeType = "", name = "附件", snapshot = false) {
+  if (mimeType === "application/pdf") return openSurveyPdf(attachmentId, versionId, snapshot);
+  const kind = { "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "word", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "excel" }[mimeType];
+  if (kind && state.runtime.surveyWorkbookSource === true) return openSurveyOffice(attachmentId, kind, versionId, snapshot);
+  const root = `/api/${snapshot ? "attachment-snapshots" : "attachments"}/${encodeURIComponent(attachmentId)}`;
+  const version = versionId ? `?versionId=${encodeURIComponent(versionId)}` : "";
+  openDialog(`查看附件 · ${name}`, `<iframe class="attachment-preview-frame" sandbox="allow-same-origin" title="${escapeHtml(name)} 内容预览" src="${escapeHtml(`${root}/preview${version}`)}"></iframe>`,
+    { extraWide: true, dialogClass: "survey-workbook-dialog", headerActions: fileDownloadActions([{ name, url: `${root}/download${version}` }]), maximizable: true, maximizeTarget: "附件窗口" });
 }
 
 function openSurveyOffice(id, kind, versionId = "", snapshot = false) {
@@ -309,7 +328,7 @@ function openSurveyOffice(id, kind, versionId = "", snapshot = false) {
   const exact = state.runtime.surveyWorkbookSource === true;
   const label = kind === "word" ? "Word" : "Excel";
   const view = exact ? `${version ? "&" : "?"}viewer=${kind === "word" ? "office" : "workbook"}` : "";
-  const download = `<a class="button small" href="${escapeHtml(`${root}/download${version}`)}" download>下载原件</a>`;
+  const download = fileDownloadActions([{ url: `${root}/download${version}` }]);
   const notice = exact ? "" : `<p class="muted survey-workbook-note">原件查看服务尚未配置，请下载 ${label} 原件查看。</p>`;
   const frame = exact || kind === "excel" ? `<iframe class="attachment-preview-frame" src="${escapeHtml(`${root}/preview${version}${view}`)}" title="${label} 查看"></iframe>` : "";
   openDialog(exact || kind === "word" ? `查看 ${label} 原件` : "Excel 内容预览", `${notice}${frame}`,
@@ -319,7 +338,7 @@ function openSurveyOffice(id, kind, versionId = "", snapshot = false) {
 function openSurveyPdf(id, versionId = "", snapshot = false) {
   const root = `/api/${snapshot ? "attachment-snapshots" : "attachments"}/${encodeURIComponent(id)}`;
   const version = versionId ? `?versionId=${encodeURIComponent(versionId)}` : "";
-  const download = `<a class="button small" href="${escapeHtml(`${root}/download${version}`)}" download>下载原件</a>`;
+  const download = fileDownloadActions([{ url: `${root}/download${version}` }]);
   openDialog("查看 PDF 原件", `<div class="quote-editor-shell"><div class="quote-pdf-preview" data-quote-pdf-preview data-pdf-batched="true" data-pdf-url="${escapeHtml(`${root}/preview${version}`)}"><span class="quote-pdf-status" data-pdf-status>正在加载 PDF…</span><div class="quote-pdf-pages" data-pdf-pages></div></div></div>`,
     { extraWide: true, dialogClass: "quote-editor-dialog", headerActions: download, maximizable: true, maximizeTarget: "PDF 查看窗口" });
 }
@@ -335,9 +354,10 @@ function quoteInlineAttachments(data, quoteVersionId, label = "附件") {
     const id = item.id;
     const route = data?.mode === "SNAPSHOT" ? "attachment-snapshots" : "attachments";
     const name = current?.originalName || "附件";
-    if (current?.mimeType === "application/pdf") return `<article class="quote-inline-attachment"><h3>${escapeHtml(label)} ${index + 1}：${escapeHtml(name)}</h3><div class="quote-pdf-preview" data-quote-pdf-preview data-pdf-url="/api/${route}/${encodeURIComponent(id)}/preview"><span class="quote-pdf-status" data-pdf-status>正在加载 PDF…</span><div class="quote-pdf-pages" data-pdf-pages></div></div></article>`;
-    const previewButton = data?.mode === "SNAPSHOT" ? `data-attachment-snapshot-preview="${escapeHtml(id)}"` : `data-attachment-preview="${escapeHtml(id)}"`;
-    return `<article class="quote-inline-attachment"><h3>${escapeHtml(label)} ${index + 1}：${escapeHtml(name)}</h3><button class="button small" type="button" ${previewButton}>在新窗口查看</button><iframe class="quote-inline-attachment-frame" sandbox="allow-same-origin" loading="lazy" title="${escapeHtml(name)} 内容预览" src="/api/${route}/${encodeURIComponent(id)}/preview"></iframe></article>`;
+    const version = route === "attachments" && current?.id ? `?versionId=${encodeURIComponent(current.id)}` : "";
+    if (current?.mimeType === "application/pdf") return `<article class="quote-inline-attachment"><h3>${escapeHtml(label)} ${index + 1}：${escapeHtml(name)}</h3><div class="quote-pdf-preview" data-quote-pdf-preview data-pdf-url="/api/${route}/${encodeURIComponent(id)}/preview${version}"><span class="quote-pdf-status" data-pdf-status>正在加载 PDF…</span><div class="quote-pdf-pages" data-pdf-pages></div></div></article>`;
+    const previewButton = data?.mode === "SNAPSHOT" ? `data-attachment-snapshot-preview="${escapeHtml(id)}"` : `data-attachment-preview="${escapeHtml(id)}" data-version-id="${escapeHtml(current?.id || "")}"`;
+    return `<article class="quote-inline-attachment"><h3>${escapeHtml(label)} ${index + 1}：${escapeHtml(name)}</h3><button class="button small" type="button" ${previewButton} data-file-mime="${escapeHtml(current?.mimeType || "")}" data-file-name="${escapeHtml(name)}">单独查看</button><iframe class="quote-inline-attachment-frame" sandbox="allow-same-origin" loading="lazy" title="${escapeHtml(name)} 内容预览" src="/api/${route}/${encodeURIComponent(id)}/preview${version}"></iframe></article>`;
   }).join("");
   return `<section class="quote-inline-attachments" data-quote-inline-target="${escapeHtml(quoteVersionId)}"${items.length ? "" : " hidden"}>${cards}</section>`;
 }
@@ -356,10 +376,10 @@ function attachmentBlock({ title = "附件", data, targetType, targetId, targetK
   const uploadLabel = quoteAttachment ? "+ 添加文件" : "+ 上传附件";
   const upload = writable ? `<button class="button small" type="button" data-attachment-pick="${blockId}">${uploadLabel}</button><input id="${blockId}" class="attachment-file-input" type="file" accept="${accept}" data-attachment-file data-target-type="${targetType}" data-target-id="${escapeHtml(targetId)}" data-target-key="${escapeHtml(targetKey)}" />` : `<span class="tag">${data?.mode === "SNAPSHOT" && quoteAttachment ? "审批附件" : "只读"}</span>`;
   const rows = items.map(item => {
-    if (data?.mode === "SNAPSHOT") return `<li><div><strong>${escapeHtml(item.originalName)}</strong><small>R${item.revision} · ${formatTime(item.createdAt)} · ${(item.sizeBytes / 1024).toFixed(1)} KB · SHA-256 ${escapeHtml(item.sha256.slice(0, 16))}…</small></div><div class="actions"><button class="button small" data-attachment-snapshot-preview="${item.id}"${surveyFile(item.mimeType)}>在线查看</button><button class="button small" data-attachment-snapshot-download="${item.id}">下载</button></div></li>`;
+    if (data?.mode === "SNAPSHOT") return `<li><div><strong>${escapeHtml(item.originalName)}</strong><small>R${item.revision} · ${formatTime(item.createdAt)} · ${(item.sizeBytes / 1024).toFixed(1)} KB · SHA-256 ${escapeHtml(item.sha256.slice(0, 16))}…</small></div><div class="actions"><button class="button small" data-attachment-snapshot-preview="${item.id}" data-file-mime="${escapeHtml(item.mimeType || "")}" data-file-name="${escapeHtml(item.originalName)}"${surveyFile(item.mimeType)}>在线查看</button><button class="button small" data-attachment-snapshot-download="${item.id}">下载</button></div></li>`;
     const current = item.currentVersion;
-    const history = !surveyRecordAttachment && item.versions.length > 1 ? `<details><summary>历史版本（${item.versions.length}）</summary><ul class="attachment-version-list">${item.versions.slice().reverse().map(version => `<li><span>R${version.revision} · ${escapeHtml(version.originalName)} · ${formatTime(version.createdAt)}</span><span class="actions"><button class="text-button" data-attachment-preview="${item.id}" data-version-id="${version.id}"${surveyFile(version.mimeType)}>在线查看</button><button class="text-button" data-attachment-download="${item.id}" data-version-id="${version.id}">下载</button></span></li>`).join("")}</ul></details>` : "";
-    return `<li><div><strong>${escapeHtml(current.originalName)}</strong><small>当前 R${current.revision} · ${escapeHtml(current.uploadedBy.displayName)} · ${formatTime(current.createdAt)} · ${(current.sizeBytes / 1024).toFixed(1)} KB · SHA-256 ${escapeHtml(current.sha256.slice(0, 16))}…</small>${history}</div><div class="actions"><button class="button small" data-attachment-preview="${item.id}"${surveyFile(current.mimeType)}>在线查看</button><button class="button small" data-attachment-download="${item.id}">下载</button>${writable ? `<button class="button small" type="button" data-attachment-replace="${item.id}" data-current-version="${current.id}" data-file-input="${blockId}">替换</button><button class="button small danger" data-attachment-delete="${item.id}" data-current-version="${current.id}">${surveyRecordAttachment ? "移除" : "删除"}</button>` : ""}</div></li>`;
+    const history = !surveyRecordAttachment && item.versions.length > 1 ? `<details><summary>历史版本（${item.versions.length}）</summary><ul class="attachment-version-list">${item.versions.slice().reverse().map(version => `<li><span>R${version.revision} · ${escapeHtml(version.originalName)} · ${formatTime(version.createdAt)}</span><span class="actions"><button class="text-button" data-attachment-preview="${item.id}" data-version-id="${version.id}" data-file-mime="${escapeHtml(version.mimeType || "")}" data-file-name="${escapeHtml(version.originalName)}"${surveyFile(version.mimeType)}>在线查看</button><button class="text-button" data-attachment-download="${item.id}" data-version-id="${version.id}">下载</button></span></li>`).join("")}</ul></details>` : "";
+    return `<li><div><strong>${escapeHtml(current.originalName)}</strong><small>当前 R${current.revision} · ${escapeHtml(current.uploadedBy.displayName)} · ${formatTime(current.createdAt)} · ${(current.sizeBytes / 1024).toFixed(1)} KB · SHA-256 ${escapeHtml(current.sha256.slice(0, 16))}…</small>${history}</div><div class="actions"><button class="button small" data-attachment-preview="${item.id}" data-version-id="${current.id}" data-file-mime="${escapeHtml(current.mimeType || "")}" data-file-name="${escapeHtml(current.originalName)}"${surveyFile(current.mimeType)}>在线查看</button><button class="button small" data-attachment-download="${item.id}">下载</button>${writable ? `<button class="button small" type="button" data-attachment-replace="${item.id}" data-current-version="${current.id}" data-file-input="${blockId}">替换</button><button class="button small danger" data-attachment-delete="${item.id}" data-current-version="${current.id}">${surveyRecordAttachment ? "移除" : "删除"}</button>` : ""}</div></li>`;
   }).join("");
   const help = quoteAttachment ? (targetKey === "QUOTE_WORD" ? "Word 源文件选填；审批以 PDF 报价单为准。" : uploadedSource ? "正式报价单为 PDF，单文件不超过 20 MB。" : "仅支持 Word（DOCX），单文件不超过 20 MB。") : surveyRecordAttachment ? (data?.mode === "SNAPSHOT" ? "这里显示本次送评时提交的附件。" : "支持 DOCX、XLSX、PDF，单文件不超过 20 MB。这里仅显示当前附件。") : "允许 PDF、DOCX、XLSX、PPTX、PNG、JPG/JPEG，单文件不超过 20 MB；系统校验文件真实结构，但未宣称已进行病毒查杀。";
   const contents = `<div class="card-head"><h${compact ? "4" : "3"}>${escapeHtml(title)} <span class="muted">(${items.length})</span></h${compact ? "4" : "3"}>${upload}</div>${rows ? `<ul class="list attachment-list">${rows}</ul>` : `<div class="empty attachment-empty">暂无附件</div>`}<small class="attachment-help">${help}</small>`;
@@ -1063,7 +1083,6 @@ async function renderQuotes(content, { reload = true } = {}) {
       </div>
       <small class="quote-filter-result">显示 ${visibleQuotes.length} / ${state.quotes.length} 条报价</small>
     </section>
-    <div class="notice"><strong>模板填写：</strong>请替换模板中双花括号里的内容；无优惠时删除优惠后合计行。发送审批后将保留本次原件及审批记录。</div>
     <div class="card table-wrap quote-list-wrap"><table class="quote-list-table"><thead><tr><th>报价编号</th><th>客户 / 项目</th><th>最终报价（含税）</th><th>提交人</th><th>状态</th><th>操作</th></tr></thead><tbody>${visibleQuotes.map(quote => `<tr><td data-label="报价编号"><div>${escapeHtml(quote.quoteNumber)} · ${escapeHtml(quote.versionLabel)}${quoteVersionHistoryNote(quote)}</div></td><td data-label="客户 / 项目">${escapeHtml(quote.metadata?.customerName || quote.customer.name)}<br><small>${escapeHtml(quote.project?.name || "待关联")}</small></td><td data-label="最终报价（含税）"><div><strong>${formatMoney(quote.finalDiscountCents)}</strong>${quote.discountAmountCents > 0 ? `<br><small>优惠 ${formatMoney(quote.discountAmountCents)}</small>` : ""}</div></td><td data-label="提交人">${escapeHtml(quote.submittedBy?.displayName || "—")}</td><td data-label="状态"><div><span class="tag ${quote.status === "APPROVED" ? "green" : quote.status.includes("RETURNED") ? "red" : "orange"}">${escapeHtml(quoteStatusLabel(quote))}</span>${quote.pendingManagerIssue ? `<br><small>${escapeHtml(quote.pendingManagerIssue.message)}</small>` : ""}</div></td><td data-label="操作"><div class="actions"><button class="button small" data-quote-view="${quote.id}">查看</button>${quote.status === "DRAFT" && canCreate ? `${quote.sourceKind === "UPLOADED" ? `<button class="button small" data-quote-edit="${quote.id}">重新上传</button>` : `<button class="button small" data-quote-edit="${quote.id}">编辑</button>`}<button class="button small primary" data-quote-submit="${quote.id}">发送审批</button>` : ""}${canDecideQuote(quote) ? `<button class="button small primary" data-quote-decision="${quote.id}">处理审批</button>` : ""}${quote.status === "APPROVED" ? `${canCreate ? `<button class="button small" data-quote-revise="${quote.id}">调整价格</button>` : ""}` : ""}${state.user.role === "ADMIN" ? `<button class="button small danger" data-delete-quote="${quote.quoteId}" data-delete-name="${escapeHtml(quote.quoteNumber)}">删除</button>` : ""}</div></td></tr>`).join("")}</tbody></table>${visibleQuotes.length ? "" : `<div class="empty">当前筛选条件下没有报价</div>`}</div>`;
 }
 
@@ -2141,7 +2160,8 @@ async function openUploadedContractView(versionId, deciding = false) {
   let decision = "APPROVED";
   let commentInput;
   const decisionPanel = deciding ? `<section class="quote-decision-panel"><fieldset class="quote-decision-options"><legend>审批结果</legend><div class="quote-decision-choices"><label class="quote-decision-choice"><input type="radio" name="uploaded-contract-decision" value="APPROVED" checked /><span>通过</span></label><label class="quote-decision-choice"><input type="radio" name="uploaded-contract-decision" value="REJECTED" /><span>退回</span></label></div></fieldset><div class="field"><label id="uploaded-contract-comment-label" for="uploaded-contract-comment">审批备注</label><textarea id="uploaded-contract-comment" rows="2" placeholder="可填写审批备注">通过</textarea></div></section>` : "";
-  openDialog(`${deciding ? "处理合同审批" : "查看合同"} · ${contract.versionLabel}`, `<div class="quote-editor-shell quote-reference-layout"><div><div class="card-head"><strong>${escapeHtml(contract.file.originalName)}</strong><a class="button small" href="/api/uploaded-contracts/${encodeURIComponent(contract.id)}/download">下载</a></div>${uploadedContractPreview(contract)}</div><div class="quote-system-panel"><div class="quote-view-meta contract-view-meta" aria-label="合同信息"><div><span>客户名称</span><strong>${escapeHtml(contract.customer.name)}</strong></div><div><span>所属项目</span><strong>${escapeHtml(contract.project?.name || "待关联")}</strong>${contract.projectSupplemented ? "<small>事后关联，原送审记录未包含项目</small>" : ""}</div></div>${references}${uploadedContractTimeline(contract)}${decisionPanel}</div></div>`, {
+  openDialog(`${deciding ? "处理合同审批" : "查看合同"} · ${contract.versionLabel}`, `<div class="quote-editor-shell quote-reference-layout"><div><div class="card-head"><strong>${escapeHtml(contract.file.originalName)}</strong></div>${uploadedContractPreview(contract)}</div><div class="quote-system-panel"><div class="quote-view-meta contract-view-meta" aria-label="合同信息"><div><span>客户名称</span><strong>${escapeHtml(contract.customer.name)}</strong></div><div><span>所属项目</span><strong>${escapeHtml(contract.project?.name || "待关联")}</strong>${contract.projectSupplemented ? "<small>事后关联，原送审记录未包含项目</small>" : ""}</div></div>${references}${uploadedContractTimeline(contract)}${decisionPanel}</div></div>`, {
+    headerActions: fileDownloadActions([{ name: contract.file.originalName, url: `/api/uploaded-contracts/${encodeURIComponent(contract.id)}/download` }]),
     extraWide: true, dialogClass: "quote-editor-dialog quote-approval-dialog", submitLabel: "确认审批", maximizable: true, maximizeTarget: "合同窗口",
     ...(deciding ? { onSubmit: async () => {
       const comment = commentInput.value.trim();
@@ -2728,8 +2748,8 @@ async function openCustomerDialog({ initialName = "", onCreated = null, fromQuot
     onSubmit: async () => {
       const input = readCustomerForm("customer-new");
       const ownerId = isPresales ? state.user.id : document.querySelector("#customer-new-owner").value;
-      const required = [["fullName", "客户全称"], ["registeredOn", "登记时间"], ["status", "客户阶段"], ["source", "客户来源"], ["customerType", "客户类型"], ["province", "省份"], ["city", "城市"], ["needSummary", "客户需求"]];
-      const missing = required.filter(([key]) => !input[key].trim()).map(([,label]) => label);
+      const required = [["fullName", "客户全称"], ["registeredOn", "登记时间"], ["relationshipStatus", "合作关系"], ["source", "客户来源"], ["customerType", "客户类型"], ["province", "省份"], ["city", "城市"], ["needSummary", "客户需求"]];
+      const missing = required.filter(([key]) => !String(input[key] ?? "").trim()).map(([,label]) => label);
       if (!ownerId) missing.unshift("当前负责人");
       if (!input.industries.length) missing.push("行业");
       if (missing.length) throw new Error(`请填写${missing.join("、")}`);
@@ -3123,7 +3143,10 @@ async function openFollowupDialog(customerId, followupId = null) {
     wide: true,
     submitLabel: followup ? "保存纠正并留痕" : "保存跟进",
     onSubmit: async () => {
-      const payload = { method: document.querySelector("#followup-method").value, occurredAt: dayPrecision ? document.querySelector("#followup-time").value : new Date(document.querySelector("#followup-time").value).toISOString(), contactId: document.querySelector("#followup-contact").value || null, participants: document.querySelector("#followup-participants").value.split(/[、,，]/).map(value => value.trim()).filter(Boolean), content: document.querySelector("#followup-content").value, customerFeedback: document.querySelector("#followup-feedback").value, nextAction: document.querySelector("#followup-next").value };
+      const occurredInput = document.querySelector("#followup-time");
+      const occurredDate = dayPrecision ? null : new Date(occurredInput.value);
+      if (!occurredInput.value || occurredInput.validity?.valid === false || (!dayPrecision && !Number.isFinite(occurredDate.getTime()))) throw new Error("请选择有效的沟通日期或跟进时间");
+      const payload = { method: document.querySelector("#followup-method").value, occurredAt: dayPrecision ? occurredInput.value : occurredDate.toISOString(), contactId: document.querySelector("#followup-contact").value || null, participants: document.querySelector("#followup-participants").value.split(/[、,，]/).map(value => value.trim()).filter(Boolean), content: document.querySelector("#followup-content").value, customerFeedback: document.querySelector("#followup-feedback").value, nextAction: document.querySelector("#followup-next").value };
       let reminderEnabled = false;
       if (followup) {
         const selectedProject = document.querySelector("#followup-project").value;
@@ -3628,7 +3651,13 @@ async function openQuoteEditor(versionId = null, preselectedCustomerId = null, p
       previewButton.disabled = true;
       try {
         const html = await loadPendingQuotePreview(file);
-        openDialog("查看附件", `<iframe id="pending-quote-preview-frame" class="attachment-preview-frame" sandbox="allow-same-origin" title="附件内容预览"></iframe>`, { extraWide: true });
+        openDialog("查看附件", `<iframe id="pending-quote-preview-frame" class="attachment-preview-frame" sandbox="allow-same-origin" title="附件内容预览"></iframe>`, { extraWide: true, dialogClass: "survey-workbook-dialog", maximizable: true, maximizeTarget: "附件窗口", headerActions: `<button class="button small dialog-download" type="button" data-pending-preview-download>下载</button>` });
+        document.querySelector("[data-pending-preview-download]").addEventListener("click", () => {
+          const url = URL.createObjectURL(file);
+          const link = document.createElement("a");
+          link.href = url; link.download = file.name; link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
         document.querySelector("#pending-quote-preview-frame").srcdoc = html;
       } catch (error) { showToast(error.message); }
       finally { previewButton.disabled = false; }
@@ -3882,6 +3911,7 @@ async function openUploadedQuoteSubmitDialog(quote, reviews) {
   const versionId = quote.id;
   const binding = (await api(`/api/quote-versions/${encodeURIComponent(versionId)}/binding-check`)).binding;
   openDialog("发送审批", `<div class="quote-editor-shell quote-reference-layout">${quoteBindingPanel(binding)}${quotePaperContent(quote)}<div class="quote-system-panel"><div class="notice">发送后依次由研发部经理、综合部经理和副总经理审核。</div>${quoteSurveyReviewSelector(reviews, { allowQuoteDocument: true })}${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}</div></div>`, {
+    ...quotePreviewOptions(quote),
     extraWide: true,
     dialogClass: "quote-editor-dialog",
     submitLabel: "确认发送审批",
@@ -4011,7 +4041,7 @@ async function openQuoteView(versionId) {
   const binding = quote.sourceKind === "UPLOADED" && quote.status === "DRAFT" ? (await api(`/api/quote-versions/${encodeURIComponent(versionId)}/binding-check`)).binding : null;
   const review = quote.sourceKind === "UPLOADED" && quote.status !== "DRAFT" ? (await api(`/api/quote-versions/${encodeURIComponent(versionId)}/document-review`)).review : null;
   const amountWarning = review?.amountVerification === "UNRECOGNIZED" ? `<div class="notice warning">未能识别报价单的最终含税总额，金额未核对。</div>` : "";
-  openDialog(quote.versionLabel ? `查看报价 · ${quote.versionLabel}` : "查看报价", `<div class="quote-editor-shell quote-reference-layout">${quoteBindingPanel(binding)}${amountWarning}${quotePaperContent(quote)}<div class="quote-system-panel">${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${quote.sourceKind === "UPLOADED" ? "" : `${attachmentBlock({ title: quote.status === "DRAFT" ? "报价附件" : "审批附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id, writable: attachmentWritable })}`}</div></div>`, { extraWide: true, dialogClass: "quote-editor-dialog", maximizable: true });
+  openDialog(quote.versionLabel ? `查看报价 · ${quote.versionLabel}` : "查看报价", `<div class="quote-editor-shell quote-reference-layout">${quoteBindingPanel(binding)}${amountWarning}${quotePaperContent(quote)}<div class="quote-system-panel">${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${quote.sourceKind === "UPLOADED" ? "" : `${attachmentBlock({ title: quote.status === "DRAFT" ? "报价附件" : "审批附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id, writable: attachmentWritable })}`}</div></div>`, quotePreviewOptions(quote));
 }
 
 async function openApprovedQuoteRevisionDialog(versionId) {
@@ -4055,6 +4085,7 @@ async function openQuoteDecisionDialog(versionId) {
   let commentInput;
   const comments = { APPROVED: "通过", REJECTED: "" };
   openDialog("处理审批", `<div class="quote-editor-shell quote-reference-layout">${amountWarning}${quotePaperContent(quote)}<div class="quote-system-panel">${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${quote.sourceKind === "UPLOADED" ? "" : attachmentBlock({ title: "审批附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id })}<section class="quote-decision-panel"><fieldset class="quote-decision-options"><legend>审批结果</legend><div class="quote-decision-choices"><label class="quote-decision-choice"><input type="radio" name="quote-decision" value="APPROVED" checked /><span>通过</span></label><label class="quote-decision-choice"><input type="radio" name="quote-decision" value="REJECTED" /><span>退回</span></label></div></fieldset><div class="field"><label id="quote-comment-label" for="quote-comment">审批备注</label><textarea id="quote-comment" rows="1" placeholder="可填写审批备注">通过</textarea></div></section></div></div>`, {
+    ...quotePreviewOptions(quote),
     extraWide: true,
     dialogClass: "quote-editor-dialog quote-approval-dialog",
     submitLabel: "确认审批",
@@ -4155,6 +4186,7 @@ function openPasswordResetDialog(userId) {
     submitLabel: "确认重置",
     onSubmit: async () => {
       const password = document.querySelector("#reset-password").value;
+      if (password.length < 12) throw new Error("密码长度至少为 12 位");
       if (password !== document.querySelector("#reset-password-confirm").value) throw new Error("两次输入的密码不一致");
       await api(`/api/users/${userId}/reset-password`, { method: "POST", body: JSON.stringify({ newPassword: password }) });
       document.querySelector("#reset-password").value = "";
@@ -4203,6 +4235,7 @@ async function openQuoteSubmitDialog(versionId) {
   const { items: reviews } = await api(`/api/customers/${encodeURIComponent(quote.customer.id)}/quote-survey-reviews?${new URLSearchParams({ projectId: quote.project.id })}`);
   if (quote.sourceKind === "UPLOADED") return openUploadedQuoteSubmitDialog(quote, reviews);
   openDialog("发送审批", `<div class="quote-editor-shell quote-reference-layout">${quotePaperContent(quote)}<div class="quote-system-panel"><div class="notice warning">发送后依次由研发部经理、综合部经理和副总经理审核。审核中的报价和附件需退回后才能修改。</div>${quoteSurveyReviewSelector(reviews)}${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${attachmentBlock({ title: "报价附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id })}</div></div>`, {
+    ...quotePreviewOptions(quote),
     extraWide: true,
     dialogClass: "quote-editor-dialog",
     submitLabel: "确认发送审批",
@@ -4306,6 +4339,7 @@ document.addEventListener("click", async event => {
     button.setAttribute("aria-label", label);
     button.title = label;
     button.querySelector("[data-dialog-size-label]").textContent = sizeLabel;
+    refreshInlinePdfViewers(button.closest(".dialog"));
     return;
   }
   if (action === "new-customer") await openCustomerDialog();
@@ -4615,19 +4649,19 @@ document.addEventListener("click", async event => {
   if (attachmentDownload) downloadAttachment(attachmentDownload.dataset.attachmentDownload, attachmentDownload.dataset.versionId || "");
   const attachmentPreview = event.target.closest("[data-attachment-preview]");
   if (attachmentPreview) {
-    const { attachmentPreview: id, versionId, surveyFile } = attachmentPreview.dataset;
+    const { attachmentPreview: id, versionId, surveyFile, fileMime, fileName } = attachmentPreview.dataset;
     if (surveyFile === "word" || surveyFile === "excel") openSurveyOffice(id, surveyFile, versionId);
     else if (surveyFile === "pdf") openSurveyPdf(id, versionId);
-    else previewAttachment(id, versionId);
+    else previewAttachment(id, versionId, fileMime, fileName);
   }
   const attachmentSnapshotDownload = event.target.closest("[data-attachment-snapshot-download]");
   if (attachmentSnapshotDownload) downloadAttachmentSnapshot(attachmentSnapshotDownload.dataset.attachmentSnapshotDownload);
   const attachmentSnapshotPreview = event.target.closest("[data-attachment-snapshot-preview]");
   if (attachmentSnapshotPreview) {
-    const { attachmentSnapshotPreview: id, surveyFile } = attachmentSnapshotPreview.dataset;
+    const { attachmentSnapshotPreview: id, surveyFile, fileMime, fileName } = attachmentSnapshotPreview.dataset;
     if (surveyFile === "word" || surveyFile === "excel") openSurveyOffice(id, surveyFile, "", true);
     else if (surveyFile === "pdf") openSurveyPdf(id, "", true);
-    else previewAttachmentSnapshot(id);
+    else previewAttachment(id, "", fileMime, fileName, true);
   }
   const attachmentPick = event.target.closest("[data-attachment-pick]");
   if (attachmentPick) {

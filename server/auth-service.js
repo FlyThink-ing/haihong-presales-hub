@@ -36,6 +36,7 @@ export function createUser(db, input, actorId = null) {
     const manager = db.prepare(`SELECT role, position_code, is_active FROM users WHERE id = ?`).get(input.managerId);
     assert(manager?.is_active && manager.role === "MANAGER", 400, "MANAGER_REQUIRED", "售前人员必须关联一名已启用的部门经理");
   }
+  assert(typeof input.password === "string" && input.password.length >= 12, 400, "PASSWORD_INVALID", "密码长度至少为 12 位");
   const id = randomUUID();
   const createdAt = nowIso();
   const passwordHash = hashPassword(input.password);
@@ -115,6 +116,7 @@ export function resetUserPassword(db, actor, userId, newPassword) {
   assert(actor.role === "ADMIN", 403, "USER_ADMIN_FORBIDDEN", "仅管理员可以重置密码");
   const user = db.prepare(`SELECT id FROM users WHERE id = ?`).get(userId);
   assert(user, 404, "USER_NOT_FOUND", "用户不存在");
+  assert(typeof newPassword === "string" && newPassword.length >= 12, 400, "PASSWORD_INVALID", "密码长度至少为 12 位");
   const passwordHash = hashPassword(newPassword);
   db.transaction(() => {
     db.prepare(`UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?`).run(passwordHash, userId);
