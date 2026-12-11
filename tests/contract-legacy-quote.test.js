@@ -49,6 +49,17 @@ test("管理员开通后凭据可直接送三级审批，保留客户和合同�
   const unconfirmed = applyBody(); unconfirmed.delete("priorQuoteSent");
   assert.equal((await call(f.salesA, draft, "/legacy-quote", "POST", unconfirmed)).body.error.code, "CONTRACT_LEGACY_PRIOR_QUOTE_REQUIRED");
   assert.equal((await submit(draft, "fake")).status, 422);
+  for (const name of ["proof.doc", "proof.docx", "proof.png", "proof.jpg"]) {
+    const nonPdf = applyBody();
+    nonPdf.set("file", new Blob(["not a PDF"]), name);
+    const rejected = await call(f.salesA, draft, "/legacy-quote", "POST", nonPdf);
+    assert.equal(rejected.status, 415);
+    assert.equal(rejected.body.error.code, "CONTRACT_LEGACY_PROOF_FORMAT");
+    assert.match(rejected.body.error.message, /仅支持 PDF/);
+  }
+  const renamed = applyBody();
+  renamed.set("file", new Blob(["not a PDF"], { type: "application/pdf" }), "renamed.pdf");
+  assert.equal((await call(f.salesA, draft, "/legacy-quote", "POST", renamed)).body.error.code, "ATTACHMENT_SIGNATURE_INVALID");
   const request = await call(f.salesA, draft, "/legacy-quote", "POST", applyBody());
   assert.equal(request.status, 201);
   const firstId = request.body.legacyQuoteDraft.request.requestId;

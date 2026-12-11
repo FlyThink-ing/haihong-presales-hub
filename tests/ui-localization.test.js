@@ -490,7 +490,8 @@ test("合同和调研评审复用审批记录表格，并可查看对应版本",
   });
   vm.runInContext([approvalRenderers(source), ...["escapeHtml", "uploadedContractStatusLabel", "uploadedContractTimeline", "surveyReviewTone", "surveyReviewHistory"].map(extract)].join("\n"), context);
   const example = { stage: "MANAGER", decision: "REJECTED", approver: { displayName: "虚构研发经理" }, createdAt: "虚构审核时间", comment: "补充接口信息" };
-  context.contract = { id: "current", revision: 2, status: "DRAFT", history: [{ id: "old", revision: 1, approvals: [example] }] };
+  context.contract = { id: "current", revision: 3, versionLabel: "V3.0", status: "PENDING", submittedAt: "虚构新版本发起时间",
+    submittedBy: { displayName: "虚构提交人" }, history: [{ id: "old", revision: 1, approvals: [example] }, { id: "unreviewed", revision: 2, approvals: [] }] };
   context.record = { id: "record", canEdit: true };
   context.reviews = [{ id: "review", result: "CONDITIONAL", reviewer: { displayName: "虚构研发经理" }, requestedScope: "设备接入", reason: "补充接口信息", decidedAt: "虚构审核时间" }];
   const contract = vm.runInContext("uploadedContractTimeline(contract)", context);
@@ -501,6 +502,10 @@ test("合同和调研评审复用审批记录表格，并可查看对应版本",
     assert.match(panel, /class="quote-approval-records"/);
     assert.match(panel, /虚构研发经理[\s\S]*补充接口信息/);
   }
+  assert.match(contract, /class="notice danger contract-return-reason"[\s\S]*V1\.0 退回原因[\s\S]*补充接口信息/);
+  assert.match(contract, /发起时间：<span data-contract-submitted-at>虚构新版本发起时间/);
+  assert.doesNotMatch(contract, /尚无审批/);
+  assert.match(contract, /class="contract-unreviewed-archive"[\s\S]*data-uploaded-contract-view="unreviewed"/);
   assert.match(contract, /data-uploaded-contract-view="old"/);
   assert.doesNotMatch(contract, /data-uploaded-contract-view="current"/);
   assert.match(survey, /有条件可行[\s\S]*data-survey-review-open="review"/);

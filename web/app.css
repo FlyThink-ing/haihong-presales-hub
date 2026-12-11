@@ -189,7 +189,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .customer-project-section { background: #f8fafc; }
 .customer-project-section > .card-head { align-items: center; }
 .customer-project-section .card-head small { display: block; color: var(--muted); }
-.customer-project-list { display: grid; gap: 10px; padding: 0 14px 14px; }
+.customer-project-list { display: grid; gap: 10px; padding: 14px; }
 .customer-project-card { min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); overflow: hidden; }
 .customer-project-row { padding: 13px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .customer-project-info { min-width: 0; overflow-wrap: anywhere; }
@@ -644,12 +644,19 @@ td { padding: 12px; border-top: 1px solid #e5eaee; }
 .quote-approval-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .quote-approval-heading h2 { margin: 2px 0 0; font-size: 17px; }
 .quote-approval-current { margin: 12px 0; padding: 9px 11px; border-left: 3px solid var(--blue); color: #35536e; background: #edf4fa; font-size: 13px; }
-.quote-approval-records { min-width: 840px; table-layout: fixed; }
+.contract-return-reason { margin: 0 0 12px; }
+.contract-review-submission { margin: 0 0 10px; }
+.contract-unreviewed-archive { margin: 10px 0; }
+.contract-unreviewed-archive summary { cursor: pointer; }
+.contract-unreviewed-archive li span { min-width: 0; overflow-wrap: anywhere; }
+.quote-approval-records { min-width: var(--approval-records-min-width, 880px); table-layout: fixed; }
+.quote-approval-records[data-show-submission] { --approval-records-min-width: 1200px; }
 .quote-approval-records .quote-col-version { width: 68px; }
 .quote-approval-records .quote-col-stage { width: 124px; }
 .quote-approval-records .quote-col-reviewer { width: 120px; }
 .quote-approval-records .quote-col-result { width: 102px; }
 .quote-approval-records .quote-col-time { width: 200px; }
+.quote-approval-records .quote-col-comment { width: 154px; }
 .quote-approval-records .quote-col-action { width: 112px; }
 .quote-approval-records th, .quote-approval-records td:not(.quote-record-comment-cell) { white-space: nowrap; }
 .quote-approval-records td[data-label="审核人"], .quote-approval-records td[data-label="审核时间"], .quote-approval-records td[data-label="处理人"], .quote-approval-records td[data-label="处理时间"] { white-space: normal; overflow-wrap: anywhere; }

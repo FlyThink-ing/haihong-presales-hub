@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { quoteReturnUsageHelp } from "../web/usage-help.js";
 
 const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
 function load(names, values = {}) {
@@ -65,7 +66,7 @@ test("报价查看、送审及审批共用预览工具栏，合同工具栏下�
   const context = load(["fileDownloadActions", "attachmentItemsFor", "quotePreviewOptions", "openQuoteView"], {
     api: async route => route.endsWith("/document-review") ? { review: null } : quote,
     state: { user: { role: "ADMIN" } }, openDialog: (title, body, options) => { dialog = { body, options }; },
-    quotePaperContent: () => "原件", quoteBindingPanel: () => "", quoteHandoffSection: () => "", quoteApprovalTimeline: () => ""
+    quotePaperContent: () => "原件", quoteBindingPanel: () => "", quoteHandoffSection: () => "", quoteReturnUsageHelp, quoteApprovalTimeline: () => ""
   });
   await vm.runInContext('openQuoteView("q")', context);
   assert.equal(dialog.options.maximizable, true);

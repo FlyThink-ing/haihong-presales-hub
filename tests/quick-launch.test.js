@@ -260,7 +260,7 @@ test("首发页面使用运行时能力控制入口且没有自助注册文案",
     assert.equal(context.pageAllowed("settings"), false);
     assert.equal(context.pageAllowed("survey-records"), user.role !== "VP");
     assert.deepEqual(Array.from(context.navItems(), item => item[0]), user.role === "VP"
-      ? ["customers", "reminders", "quotes", "contracts", "templates"] : ["customers", "survey-records", "reminders", "quotes", "contracts", "templates"]);
+      ? ["customers", "reminders", "quotes", "contracts", "templates", "help"] : ["customers", "survey-records", "reminders", "quotes", "contracts", "templates", "help"]);
   }
   context.state.user = { role: "PRESALES" };
   context.isCoreLaunch = () => false;

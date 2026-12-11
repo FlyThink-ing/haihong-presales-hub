@@ -329,7 +329,7 @@ export async function requestUploadedContractLegacyQuote(db, config, actor, vers
     400, "CONTRACT_LEGACY_AMOUNT_INVALID", "请填写本份合同的含税金额");
   const scopeNote = suppliedLegacyText(input.scopeNote, "历史报价与本合同的范围说明", 2000);
   const extension = path.extname(String(file?.originalname || "")).toLowerCase();
-  assert([".pdf", ".docx", ".png", ".jpg", ".jpeg"].includes(extension), 415, "CONTRACT_LEGACY_PROOF_FORMAT", "历史报价凭据仅支持 PDF、DOCX、PNG 或 JPG");
+  assert(extension === ".pdf", 415, "CONTRACT_LEGACY_PROOF_FORMAT", "历史报价凭据仅支持 PDF，请导出为 PDF 后重新上传");
   const format = await validateAttachmentFormat(file);
   const stored = storeManagedBuffer(config, { directory: "contract-legacy-quotes", extension: format.extension, buffer: file.buffer });
   try {

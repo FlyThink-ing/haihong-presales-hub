@@ -1,0 +1,20 @@
+.usage-help-index { display: flex; flex-wrap: wrap; gap: 8px; padding: 13px 15px; margin-bottom: 14px; }
+.usage-help-topics { display: grid; gap: 13px; }
+.usage-help-topic { scroll-margin-top: 75px; }
+.usage-help-topic h2 span { color: #2a5bb3; font-size: 13px; margin-right: 10px; font-variant-numeric: tabular-nums; }
+.usage-help-topic-body { padding: 13px 16px; }
+.usage-help-entry { padding: 7px 10px; margin: 0 0 10px; color: #244a86; border-radius: 5px; background: #edf4fe; font-weight: 600; }
+.usage-help-topic dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; }
+.usage-help-topic dt { font-weight: 650; }
+.usage-help-topic dd { margin: 0; }
+.usage-help-disclosure { margin: 8px 0; border: 1px solid #dce7f6; border-radius: 7px; background: #f4f8fe; color: #273f61; }
+.usage-help-disclosure summary { cursor: pointer; padding: 8px 10px; color: #234d93; font-weight: 700; }
+.usage-help-disclosure summary span { margin-inline-start: 6px; color: #4b6080; font-weight: 500; }
+.usage-help-disclosure ol { margin: 0; padding: 0 12px 10px 30px; }
+.usage-help-disclosure li + li { margin-top: 4px; }
+@media (max-width: 480px) {
+  .usage-help-index { padding: 9px; }
+  .usage-help-topic-body { padding: 10px 11px; }
+  .usage-help-topic dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .usage-help-topic dd + dt { margin-top: 5px; }
+}
