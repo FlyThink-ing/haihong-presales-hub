@@ -9,7 +9,7 @@ export const BACKUP_MANIFEST_SCHEMA_VERSION = 1;
 
 const backupLocks = new Set();
 const schedulers = new WeakMap();
-const REFERENCE_TABLES = ["stored_files", "contract_templates", "contract_files", "template_center_versions", "uploaded_contract_versions"];
+const REFERENCE_TABLES = ["stored_files", "contract_templates", "contract_files", "template_center_versions", "uploaded_contract_versions", "contract_legacy_quote_requests"];
 
 function fail(code, message) {
   const error = new Error(message);
@@ -123,7 +123,7 @@ function referencedStorageFiles(databaseFilename) {
     const references = new Map();
     for (const table of REFERENCE_TABLES) {
       // Older backup databases may predate these independently added tables.
-      if (["template_center_versions", "uploaded_contract_versions"].includes(table) && !database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) continue;
+      if (["template_center_versions", "uploaded_contract_versions", "contract_legacy_quote_requests"].includes(table) && !database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) continue;
       const rows = database.prepare(`SELECT storage_key, size_bytes, sha256 FROM ${table} WHERE storage_key IS NOT NULL AND TRIM(storage_key) <> ''`).all();
       for (const row of rows) {
         const storageKey = normalizeRelative(row.storage_key);

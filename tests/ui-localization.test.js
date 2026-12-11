@@ -255,15 +255,16 @@ test("审批通过默认备注可修改，退回必须填写原因且切换时�
   const context = vm.createContext({
     api: async (route, init) => {
       if (init?.method === "POST") { requests.push(JSON.parse(init.body)); return {}; }
-      return route.endsWith("/document-review") ? { review: { amountVerification: "UNRECOGNIZED" } } : { id: "quote", sourceKind: "UPLOADED" };
+      return route.endsWith("/document-review") ? { review: { amountVerification: "UNRECOGNIZED" } } : { id: "quote", sourceKind: "UPLOADED", quoteNumber: "Q-TEST", versionLabel: "V2.0" };
     },
     openDialog: (_title, html, config) => { dialog = { html, config }; }, quotePaperContent: () => "PDF预览", quoteHandoffSection: () => "",
-    quoteApprovalTimeline: () => "审批记录", attachmentBlock: () => "不应显示的附件区域", quotePreviewOptions: () => ({ maximizable: true }), encodeURIComponent,
+    quoteApprovalTimeline: () => "审批记录", attachmentBlock: () => "不应显示的附件区域", quotePreviewOptions: () => ({ maximizable: true }), encodeURIComponent, escapeHtml: String,
     document: { querySelector: () => panel }, closeDialog() {}, showToast() {}, refreshQuoteContext: async () => {}
   });
   vm.runInContext(fn, context);
   await vm.runInContext('openQuoteDecisionDialog("quote")', context);
   assert.match(dialog.html, /金额未核对/);
+  assert.match(dialog.html, /本次审批：Q-TEST V2\.0/);
   assert.match(dialog.html, /PDF预览/);
   assert.match(dialog.html, /审批记录/);
   assert.match(dialog.html, /type="radio" name="quote-decision" value="APPROVED" checked/);

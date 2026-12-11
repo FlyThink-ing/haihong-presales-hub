@@ -12,7 +12,7 @@ function source(db, kind, id) {
   let row;
   if (kind === "QUOTE") {
     row = db.prepare(`SELECT v.*, q.customer_id, q.quote_number AS label, q.current_version_id,
-      c.full_name AS customer_name, p.name AS project_name
+      c.full_name AS customer_name, COALESCE(json_extract(v.snapshot_json, '$.project.name'), p.name) AS project_name
       FROM quote_versions v JOIN quotes q ON q.id = v.quote_id JOIN customers c ON c.id = q.customer_id
       LEFT JOIN projects p ON p.id = q.project_id WHERE v.id = ? AND q.deleted_at IS NULL AND c.deleted_at IS NULL`).get(id);
     if (!row) return null;

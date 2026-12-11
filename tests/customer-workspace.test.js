@@ -246,7 +246,7 @@ test("客户工作区按原权限汇聚八区域，跨范围领导仅查看基�
     assert.equal(own.files.length, 3);
     assert.ok(own.auditLogs.some(item => item.action === "QUOTE_VP_APPROVED"));
     assert.ok(own.auditLogs.every(item => ![unrelated.customer.id, unrelated.project.id].includes(item.entityId)));
-    assert.deepEqual(own.permissions, { canEditCustomer: true, canMaintainActivity: true, canSupplementRegisteredOn: false, canCreateReminder: true });
+    assert.deepEqual(own.permissions, { canEditCustomer: true, canMaintainActivity: true, canSupplementRegisteredOn: false, canCreateReminder: true, canManageContractLegacyAccess: false });
 
     const managed = getCustomerWorkspace(db, manager, customer.id);
     assert.equal(managed.contacts.length, 1);

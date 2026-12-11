@@ -16,11 +16,15 @@ const recordQuery = `
     u.display_name AS creator_name, (SELECT count(*) FROM business_attachments a
       WHERE a.target_type = 'SURVEY_RECORD' AND a.target_id = r.id AND a.target_key = '' AND a.is_deleted = 0) AS attachment_count,
     (SELECT id FROM survey_feasibility_reviews WHERE survey_record_id = r.id AND result IS NULL) AS pending_review_id,
-    (SELECT result FROM survey_feasibility_reviews WHERE survey_record_id = r.id ORDER BY submitted_at DESC, id DESC LIMIT 1) AS latest_review_result
+    latest_review.result AS latest_review_result, latest_review.submitted_at AS review_submitted_at
   FROM survey_records r
   JOIN customers ON customers.id = r.customer_id
   LEFT JOIN projects p ON p.id = r.project_id
   JOIN users u ON u.id = r.created_by
+  LEFT JOIN survey_feasibility_reviews latest_review ON latest_review.id = (
+    SELECT id FROM survey_feasibility_reviews WHERE survey_record_id = r.id
+    ORDER BY submitted_at DESC, id DESC LIMIT 1
+  )
 `;
 
 function recordView(row) {
@@ -35,6 +39,7 @@ function recordView(row) {
     createdBy: { id: row.created_by, displayName: row.creator_name },
     attachmentCount: row.attachment_count,
     pendingReviewId: row.pending_review_id,
+    reviewSubmittedAt: row.review_submitted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     revision: row.revision

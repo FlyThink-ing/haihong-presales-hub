@@ -900,6 +900,46 @@ CREATE TABLE IF NOT EXISTS uploaded_contract_approvals (
   UNIQUE (version_id, stage)
 );
 
+CREATE TABLE IF NOT EXISTS contract_legacy_access_operators (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  granted_by TEXT NOT NULL REFERENCES users(id),
+  granted_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contract_legacy_quote_access (
+  customer_id TEXT PRIMARY KEY REFERENCES customers(id),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  grant_token TEXT NOT NULL UNIQUE,
+  reason TEXT NOT NULL,
+  changed_by TEXT NOT NULL REFERENCES users(id),
+  changed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contract_legacy_quote_requests (
+  id TEXT PRIMARY KEY,
+  version_id TEXT NOT NULL REFERENCES uploaded_contract_versions(id),
+  customer_id TEXT NOT NULL REFERENCES customers(id),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  grant_token TEXT NOT NULL,
+  contract_sha256 TEXT NOT NULL,
+  quoted_on TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  scope_note TEXT NOT NULL,
+  original_name TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+  sha256 TEXT NOT NULL,
+  requested_by TEXT NOT NULL REFERENCES users(id),
+  requested_at TEXT NOT NULL,
+  decision TEXT CHECK (decision IS NULL OR decision IN ('APPROVED', 'REJECTED')),
+  decided_by TEXT REFERENCES users(id),
+  decided_at TEXT,
+  decision_note TEXT,
+  invalidated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS contract_legacy_quote_requests_version_idx ON contract_legacy_quote_requests(version_id, requested_at DESC);
+
 CREATE TABLE IF NOT EXISTS approval_mail_outbox (
   id TEXT PRIMARY KEY,
   event_key TEXT NOT NULL UNIQUE,

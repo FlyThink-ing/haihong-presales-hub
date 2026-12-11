@@ -31,6 +31,7 @@ test("技术评审给研发部经理固定结论和附件，原调研可继续�
   const route = `${recordRoute}/reviews`;
   const approvalList = "/api/survey-records?approvalList=1";
   assert.equal((await api.request(f.salesA, approvalList)).body.items[0].reviewStatus, "UNSUBMITTED");
+  assert.equal((await api.request(f.salesA, approvalList)).body.items[0].reviewSubmittedAt, null);
   const withoutAttachment = await api.request(f.salesA, route, "POST", { requestedScope: "评估 A01 设备接入", expectedRevision: record.revision, attachmentVersionIds: [] });
   assert.equal(withoutAttachment.status, 422);
   assert.equal(withoutAttachment.body.error.code, "SURVEY_REVIEW_ATTACHMENT_REQUIRED");
@@ -60,6 +61,8 @@ test("技术评审给研发部经理固定结论和附件，原调研可继续�
     id: review.id, status: "PENDING", canReview: true, reviewOnly: true, attachmentCount: 1
   });
   assert.equal((await api.request(f.salesA, approvalList)).body.items[0].canReview, false);
+  assert.equal(pendingRows[0].reviewSubmittedAt, review.submittedAt);
+  assert.equal((await api.request(f.salesA, approvalList)).body.items[0].reviewSubmittedAt, review.submittedAt);
   assert.equal((await api.request(f.generalManager, approvalList)).body.items[0].canReview, false);
   assert.deepEqual((await api.request(f.salesOther, approvalList)).body.items, []);
   assert.deepEqual((await api.request(f.manager, `${approvalList}&from=2026-11-30`)).body.items, []);
@@ -98,6 +101,7 @@ test("技术评审给研发部经理固定结论和附件，原调研可继续�
   assert.equal(decided.body.conditions, "");
   assert.deepEqual((await api.request(f.manager, approvalList)).body.items, []);
   assert.equal((await api.request(f.salesA, approvalList)).body.items[0].reviewStatus, "FEASIBLE");
+  assert.equal((await api.request(f.salesA, approvalList)).body.items[0].reviewSubmittedAt, review.submittedAt);
   const unrelated = addCustomerAndProject(f.db, f.salesA, "其他调研客户");
   const unrelatedReviewId = seedDemoSurveyReview(f.db, f.salesA, unrelated.customer.id, config);
   assert.equal((await api.request(f.salesA, quoteSubmit, "POST", { surveyReviewId: unrelatedReviewId })).body.error.code, "QUOTE_SURVEY_REVIEW_INVALID");

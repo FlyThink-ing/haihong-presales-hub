@@ -7,6 +7,7 @@ import vm from "node:vm";
 import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from "./test-utils.js";
 import { quoteBindingPdfFixture, quotePdfFixture } from "./pdf-fixtures.js";
 import { createQuote } from "../server/quote-service.js";
+import { createProject } from "../server/customer-activity-service.js";
 import { sha256 } from "../server/security.js";
 
 test("简单新增需求使用报价单送完整三级审批，无需调研，调价和合同引用保留需求依据", async t => {
@@ -20,6 +21,7 @@ test("简单新增需求使用报价单送完整三级审批，无需调研，�
     fs.rmSync(storagePath, { recursive: true, force: true });
   });
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "简单需求");
+  const destination = createProject(f.db, f.salesA, customer.id, { name: "虚构新增需求项目" });
   const created = await api.request(f.salesA, "/api/uploaded-quotes", "POST", {
     customerId: customer.id, projectId: project.id, amountCents: 1_200_000,
     researchContact: "虚构研发", researchCostCents: 100_000, researchPersonDaysHundredths: 100
@@ -53,6 +55,13 @@ test("简单新增需求使用报价单送完整三级审批，无需调研，�
   const legacy = createQuote(f.db, f.salesA, sampleQuoteInput(customer.id, project.id));
   assert.equal((await api.request(f.salesA, `/api/quote-versions/${legacy.id}/submit`, "POST", simple)).body.error.code, "QUOTE_REQUIREMENT_SOURCE_INVALID");
 
+  const beforeMove = (await api.request(f.salesA, route)).body;
+  const moved = await api.request(f.salesA, `/api/uploaded-quotes/${quote.id}`, "PATCH", {
+    projectId: destination.id, amountCents: beforeMove.finalDiscountCents, expectedDraftEtag: beforeMove.draftEtag
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(moved.body.project.id, destination.id);
+  assert.deepEqual(moved.body.attachments, beforeMove.attachments);
   const sent = await api.request(f.salesA, `${route}/submit`, "POST", simple);
   assert.equal(sent.status, 200, JSON.stringify(sent.body));
   assert.equal(sent.body.status, "PENDING_MANAGER");
@@ -60,6 +69,7 @@ test("简单新增需求使用报价单送完整三级审批，无需调研，�
   assert.equal(sent.body.surveyReview, null);
   const locked = f.db.prepare("SELECT snapshot_json, snapshot_hash FROM quote_versions WHERE id = ?").get(quote.id);
   const snapshot = JSON.parse(locked.snapshot_json);
+  assert.equal(snapshot.project.id, destination.id);
   assert.equal(snapshot.requirementSource, "QUOTE_DOCUMENT");
   assert.equal(snapshot.surveyReview, null);
   assert.equal(snapshot.uploadedSource.sha256, sha256(pdf));
@@ -85,7 +95,7 @@ test("简单新增需求使用报价单送完整三级审批，无需调研，�
   assert.deepEqual(adjusted.body.approvals, []);
   assert.equal((await api.request(f.salesA, route)).body.snapshotHash, locked.snapshot_hash);
   const contractFile = new FormData();
-  contractFile.set("customerId", customer.id); contractFile.set("projectId", project.id);
+  contractFile.set("customerId", customer.id); contractFile.set("projectId", destination.id);
   contractFile.set("file", new Blob([quotePdfFixture(["虚构合同原件"])]), "虚构合同.pdf");
   const contract = await api.request(f.salesA, "/api/uploaded-contracts", "POST", contractFile);
   assert.equal(contract.status, 201, JSON.stringify(contract.body));

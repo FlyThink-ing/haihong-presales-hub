@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { createContractDraft, preflightContract, summarizeContractBodyItems } from "../server/contract-service.js";
+import { approvedQuoteSnapshot, createContractDraft, preflightContract, summarizeContractBodyItems } from "../server/contract-service.js";
+import { createProject } from "../server/customer-activity-service.js";
 import { nowIso } from "../server/database.js";
 import { calculateQuoteItems, createApprovedQuoteRevision, createQuote, decideQuote, getQuoteVersion, listPendingQuotes, listQuotes, updateQuoteDraft } from "../server/quote-service.js";
 import { submitDemoQuote } from "../scripts/demo-survey-review.js";
@@ -223,6 +224,13 @@ test("已审批报价调价时创建新版本并完整保留原审批记录", ()
     assert.equal(revision.versionHistory[0].approvals.length, 3);
     assert.equal(getQuoteVersion(db, salesA, draft.id).status, "APPROVED");
     assert.equal(listQuotes(db, salesA)[0].id, revision.id);
+    const destination = createProject(db, salesA, customer.id, { name: "虚构变更后的项目" });
+    const moved = updateQuoteDraft(db, salesA, revision.id, {
+      ...sampleQuoteInput(customer.id, destination.id, "REVISE-APPROVED"), expectedDraftEtag: revision.draftEtag
+    });
+    assert.equal(moved.project.id, destination.id);
+    assert.equal(getQuoteVersion(db, salesA, draft.id).project.id, project.id);
+    assert.equal(approvedQuoteSnapshot(db, draft.id).snapshot.project.id, project.id);
     assert.throws(() => createApprovedQuoteRevision(db, salesA, draft.id, { reason: "重复发起" }), error => error.code === "QUOTE_VERSION_NOT_CURRENT");
   } finally {
     db.close();

@@ -163,12 +163,14 @@ export function listReminderEvents(db, actor, reminderId) {
   }));
 }
 
-export function listReminders(db, actor, { view = "mine", includeCompleted = true } = {}) {
+export function listReminders(db, actor, { view = "mine", includeCompleted = true, activeFirst = false } = {}) {
   assert(["mine", "assigned", "confirmation"].includes(view), 400, "REMINDER_VIEW_INVALID", "提醒视图无效");
   const ownerColumn = view === "assigned" ? "r.assigned_by" : "r.assignee_id";
   const allAssigned = actor.role === ROLES.ADMIN && view !== "mine";
   const predicate = view === "confirmation" ? "r.status = 'UNABLE_PENDING'" : allAssigned ? "r.source = 'LEADER'" : `${ownerColumn} = ?`;
-  const rows = db.prepare(`${REMINDER_SELECT} WHERE ${predicate} ${includeCompleted ? "" : "AND r.status IN ('PENDING','UNABLE_PENDING')"} ORDER BY r.remind_at ASC`).all(...(view === "confirmation" || allAssigned ? [] : [actor.id]));
+  const order = activeFirst ? `CASE WHEN r.status IN ('PENDING','UNABLE_PENDING') THEN 0 ELSE 1 END,
+    CASE WHEN r.status IN ('COMPLETED','CANCELED') THEN r.updated_at ELSE NULL END DESC, r.remind_at ASC` : "r.remind_at ASC";
+  const rows = db.prepare(`${REMINDER_SELECT} WHERE ${predicate} ${includeCompleted ? "" : "AND r.status IN ('PENDING','UNABLE_PENDING')"} ORDER BY ${order}`).all(...(view === "confirmation" || allAssigned ? [] : [actor.id]));
   return rows.filter(row => canReadReminderCustomer(db, actor, row.customer_id) && (view !== "confirmation" || canResolveReminder(db, actor, row))).slice(0, 200).map(row => actorReminderView(db, actor, row));
 }
 

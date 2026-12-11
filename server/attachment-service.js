@@ -12,6 +12,7 @@ import { parseQuoteDocument } from "./quote-document-parser.js";
 import { inspectQuoteBinding, requireMatchingQuoteBinding, requireQuoteBindingReview } from "./quote-binding.js";
 import { requireFixedQuoteFields } from "./quote-fixed-check.js";
 import { quoteResearch } from "./quote-research.js";
+import { changeQuoteDraftProject } from "./quote-project-service.js";
 
 export const ATTACHMENT_TARGETS = Object.freeze(["CUSTOMER", "FOLLOWUP", "SURVEY", "SURVEY_QUESTION", "QUOTE_VERSION", "SURVEY_RECORD"]);
 export const ATTACHMENT_SNAPSHOT_KINDS = Object.freeze(["SURVEY_COMPLETION", "QUOTE_SUBMISSION", "SURVEY_FEASIBILITY"]);
@@ -56,7 +57,7 @@ function readTarget(db, targetType, targetId, targetKey = "") {
   } else if (targetType === "QUOTE_VERSION") {
     row = db.prepare(`
       SELECT qv.id, qv.quote_id, qv.status, qv.approval_stage, qv.metadata_json, qv.draft_etag, qv.final_discount_cents,
-        q.current_version_id, q.customer_id, c.owner_id, c.full_name, c.short_name
+        q.current_version_id, q.customer_id, q.project_id, c.owner_id, c.full_name, c.short_name
       FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id JOIN customers c ON c.id = q.customer_id
       WHERE qv.id = ? AND q.deleted_at IS NULL AND c.deleted_at IS NULL
     `).get(targetId);
@@ -248,18 +249,25 @@ export async function uploadAttachment(db, config, actor, input, file) {
   }
   const digest = sha256(file.buffer);
   const requestKey = cleanKey(input.requestKey, 100) || null;
-  const duplicate = existingRequest(db, actor, requestKey, targetType, targetId, targetKey, digest);
-  if (duplicate) {
+  const checkSavedQuote = () => {
+    if (!primaryPdf) return;
+    const savedTarget = requireTargetWrite(db, actor, targetType, targetId, targetKey);
+    assert(input.projectId === undefined || savedTarget.project_id === input.projectId,
+      409, "ATTACHMENT_REQUEST_CONFLICT", "本次上传已保存，关联项目已变化，请重新打开报价");
     if (research) {
-      const saved = quoteResearch(JSON.parse(target.metadata_json));
+      const saved = quoteResearch(JSON.parse(savedTarget.metadata_json));
       assert(saved.researchContact === research.researchContact && saved.researchCostCents === research.researchCostCents && saved.researchPersonDaysHundredths === research.researchPersonDaysHundredths,
         409, "DRAFT_VERSION_CHANGED", "本次上传已保存，研发信息已变化，请重新打开后修改");
     }
-    if (primaryPdf) assert(target.final_discount_cents === desiredAmount, 409, "ATTACHMENT_REQUEST_CONFLICT", "本次上传请求与当前报价金额不一致，请重新选择文件");
+    assert(savedTarget.final_discount_cents === desiredAmount, 409, "ATTACHMENT_REQUEST_CONFLICT", "本次上传请求与当前报价金额不一致，请重新选择文件");
+  };
+  const duplicate = existingRequest(db, actor, requestKey, targetType, targetId, targetKey, digest);
+  if (duplicate) {
+    checkSavedQuote();
     return duplicate;
   }
-  if (primaryPdf && ((input.amountCents !== undefined && input.amountCents !== "") || input.researchContact !== undefined || input.researchCostCents !== undefined || input.researchPersonDaysHundredths !== undefined))
-    assert(Number(input.expectedDraftEtag) === target.draft_etag, 409, "DRAFT_VERSION_CHANGED", "报价已更新，请重新打开后修改");
+  if (primaryPdf && (input.projectId !== undefined || (input.amountCents !== undefined && input.amountCents !== "") || input.researchContact !== undefined || input.researchCostCents !== undefined || input.researchPersonDaysHundredths !== undefined))
+    assert(String(input.expectedDraftEtag ?? "").trim() !== "" && Number(input.expectedDraftEtag) === target.draft_etag, 409, "DRAFT_VERSION_CHANGED", "报价已更新，请重新打开后修改");
   const replacingId = cleanKey(input.attachmentId) || null;
   let attachment;
   let revision = 1;
@@ -280,9 +288,11 @@ export async function uploadAttachment(db, config, actor, input, file) {
         assert(currentTarget.draft_etag === target.draft_etag && currentTarget.final_discount_cents === target.final_discount_cents && currentTarget.full_name === target.full_name && currentTarget.short_name === target.short_name, 409, "DRAFT_VERSION_CHANGED", "报价或客户资料已更新，请重新打开后修改");
         const priorMetadata = JSON.parse(currentTarget.metadata_json || "{}");
         const researchChanged = research.researchContact !== priorMetadata.researchContact || research.researchCostCents !== priorMetadata.researchCostCents || research.researchPersonDaysHundredths !== priorMetadata.researchPersonDaysHundredths;
-        if (desiredAmount !== currentTarget.final_discount_cents || researchChanged) {
+        const projectChanged = input.projectId !== undefined && input.projectId !== currentTarget.project_id;
+        if (desiredAmount !== currentTarget.final_discount_cents || researchChanged || projectChanged) {
           const changedAmount = db.prepare(`UPDATE quote_versions SET subtotal_taxed_cents = ?, final_discount_cents = ?, metadata_json = ?, draft_etag = draft_etag + 1, draft_saved_at = ? WHERE id = ? AND draft_etag = ?`).run(desiredAmount, desiredAmount, JSON.stringify({ ...priorMetadata, ...research }), timestamp, targetId, target.draft_etag);
           assert(changedAmount.changes === 1, 409, "DRAFT_VERSION_CHANGED", "报价已更新，请重新打开后修改");
+          changeQuoteDraftProject(db, actor, currentTarget, input.projectId);
           if (desiredAmount !== currentTarget.final_discount_cents) audit(db, { actorId: actor.id, action: "UPLOADED_QUOTE_AMOUNT_UPDATED", entityType: "QUOTE_VERSION", entityId: targetId, summary: { previousAmountCents: currentTarget.final_discount_cents, amountCents: desiredAmount } });
           if (researchChanged) audit(db, { actorId: actor.id, action: "QUOTE_RESEARCH_UPDATED", entityType: "QUOTE_VERSION", entityId: targetId, summary: { before: quoteResearch(priorMetadata), after: research } });
         }
@@ -294,13 +304,7 @@ export async function uploadAttachment(db, config, actor, input, file) {
     removeManagedFile(config, stored.storageKey);
     const raced = requestKey && existingRequest(db, actor, requestKey, targetType, targetId, targetKey, digest);
     if (raced) {
-      if (primaryPdf) {
-        const savedTarget = requireTargetWrite(db, actor, targetType, targetId, targetKey);
-        assert(savedTarget.final_discount_cents === desiredAmount, 409, "ATTACHMENT_REQUEST_CONFLICT", "本次上传请求与当前报价金额不一致，请重新选择文件");
-        const saved = quoteResearch(JSON.parse(savedTarget.metadata_json));
-        assert(saved.researchContact === research.researchContact && saved.researchCostCents === research.researchCostCents && saved.researchPersonDaysHundredths === research.researchPersonDaysHundredths,
-          409, "DRAFT_VERSION_CHANGED", "本次上传已保存，研发信息已变化，请重新打开后修改");
-      }
+      checkSavedQuote();
       return raced;
     }
     throw error;

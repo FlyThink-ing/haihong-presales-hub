@@ -70,11 +70,13 @@ function coordinate(value, minimum, maximum, label) {
   return number;
 }
 
+const ACTIVE_CUSTOMER_FROM = "FROM (SELECT * FROM customers WHERE deleted_at IS NULL) c JOIN users u ON u.id = c.owner_id";
+
 const CUSTOMER_SELECT = `
   SELECT c.*, u.display_name AS owner_name, u.manager_id AS owner_manager_id, star.user_id AS starred_by,
     ps.total AS project_total, ps.in_progress AS project_in_progress, ps.signed AS project_signed, ps.unconfirmed AS project_unconfirmed,
     (SELECT MAX(f.occurred_at) FROM followups f WHERE f.customer_id = c.id) AS last_followup_at
-  FROM (SELECT * FROM customers WHERE deleted_at IS NULL) c JOIN users u ON u.id = c.owner_id
+  ${ACTIVE_CUSTOMER_FROM}
   LEFT JOIN customer_stars star ON star.customer_id = c.id AND star.user_id = ?
   LEFT JOIN (
     SELECT customer_id, COUNT(*) AS total,
@@ -119,24 +121,48 @@ function normalizeCustomerFilters(filters = {}) {
   return result;
 }
 
-function customerQuery(db, actor, filters = {}, { companyDirectory = false, includeVpApprovalScope = false, limit = 200 } = {}) {
-  const normalized = normalizeCustomerFilters(filters);
+function customerListScope(db, actor, { companyDirectory = false, includeVpApprovalScope = false } = {}) {
   const companyRead = companyDirectory && canReadAllCustomersAndQuotes(actor);
   const vpApprovalScope = actor.role === ROLES.VP && !companyRead;
-  if (vpApprovalScope && !includeVpApprovalScope) return [];
+  if (vpApprovalScope && !includeVpApprovalScope) return null;
   const ownerIds = companyRead || vpApprovalScope || actor.role === ROLES.ADMIN ? null : managedUserIds(db, actor);
-  if (ownerIds && ownerIds.length === 0) return [];
+  if (ownerIds && ownerIds.length === 0) return null;
   const clauses = [];
   const params = [];
+  if (ownerIds) {
+    clauses.push(`c.owner_id IN (${ownerIds.map(() => "?").join(",")})`);
+    params.push(...ownerIds);
+  }
+  return { vpApprovalScope, clauses, params };
+}
+
+export function getCustomerDashboardCounts(db, actor) {
+  const scope = customerListScope(db, actor);
+  if (!scope) return { customerCount: 0, customerStatusCounts: {} };
+  const { clauses, params } = scope;
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const counts = db.prepare(`
+    SELECT c.status, COUNT(*) AS count
+    ${ACTIVE_CUSTOMER_FROM}
+    ${where}
+    GROUP BY c.status
+  `).all(...params);
+  return {
+    customerCount: counts.reduce((total, row) => total + row.count, 0),
+    customerStatusCounts: Object.fromEntries(counts.map(row => [row.status, row.count]))
+  };
+}
+
+function customerQuery(db, actor, filters = {}, { companyDirectory = false, includeVpApprovalScope = false, limit = 200 } = {}) {
+  const normalized = normalizeCustomerFilters(filters);
+  const scope = customerListScope(db, actor, { companyDirectory, includeVpApprovalScope });
+  if (!scope) return [];
+  const { vpApprovalScope, clauses, params } = scope;
   if (vpApprovalScope) {
     clauses.push(`EXISTS (
       SELECT 1 FROM quotes q JOIN quote_versions qv ON qv.quote_id = q.id
       WHERE q.customer_id = c.id AND q.deleted_at IS NULL AND (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP'))
     )`);
-  }
-  if (ownerIds) {
-    clauses.push(`c.owner_id IN (${ownerIds.map(() => "?").join(",")})`);
-    params.push(...ownerIds);
   }
   if (normalized.search) {
     clauses.push(`(c.full_name LIKE ? OR c.short_name LIKE ? OR c.industry LIKE ? OR c.province LIKE ? OR c.city LIKE ?)`);

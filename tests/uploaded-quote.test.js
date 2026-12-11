@@ -12,6 +12,7 @@ import { addCustomerAndProject, sampleQuoteInput, setupBase, startTestApi } from
 import { sha256 } from "../server/security.js";
 import { approvedQuoteSnapshot } from "../server/contract-service.js";
 import { uploadAttachment } from "../server/attachment-service.js";
+import { createProject } from "../server/customer-activity-service.js";
 import { quotePdfFixture, quoteBindingPdfFixture } from "./pdf-fixtures.js";
 import { createClientId } from "../web/core-use-ui.js";
 
@@ -25,6 +26,8 @@ test("上传原报价与人工总额共同送三级审批，退回修改保留�
     fs.rmSync(storagePath, { recursive: true, force: true });
   });
   const { customer, project } = addCustomerAndProject(f.db, f.salesA, "上传报价");
+  const destination = createProject(f.db, f.salesA, customer.id, { name: "虚构变更目标项目" });
+  const unrelated = addCustomerAndProject(f.db, f.salesA, "其他客户").project;
   const input = { customerId: customer.id, projectId: project.id, amountCents: 12345678, researchContact: "虚构研发对接人", researchCostCents: 500000, researchPersonDaysHundredths: 1250 };
   assert.equal((await api.request(f.salesB, "/api/uploaded-quotes", "POST", input)).status, 404);
   const created = await api.request(f.salesA, "/api/uploaded-quotes", "POST", input);
@@ -45,14 +48,15 @@ test("上传原报价与人工总额共同送三级审批，退回修改保留�
   const original = quoteBindingPdfFixture({ customer: customer.fullName, gross: "123,456.78" });
   const replacement = quoteBindingPdfFixture({ customer: customer.fullName, gross: "120,000.00" });
   const wordSource = await Packer.toBuffer(sourceWithFooter("虚构可编辑源文件"));
-  const upload = async (versionId, bytes, name, previous = null, targetKey = "", amount = null, etag = null, personDays = undefined) => {
+  const upload = async (versionId, bytes, name, previous = null, targetKey = "", amount = null, etag = null, personDays = undefined, projectId = undefined, requestKey = randomUUID()) => {
     const form = new FormData();
-    form.set("targetType", "QUOTE_VERSION"); form.set("targetId", versionId); form.set("requestKey", randomUUID());
+    form.set("targetType", "QUOTE_VERSION"); form.set("targetId", versionId); form.set("requestKey", requestKey);
     form.set("bindingReviewConfirmed", "true");
     if (targetKey) form.set("targetKey", targetKey);
     if (previous) { form.set("attachmentId", previous.id); form.set("expectedCurrentVersionId", previous.currentVersionId); }
     if (amount !== null) { form.set("amountCents", String(amount)); form.set("expectedDraftEtag", String(etag)); }
     if (personDays !== undefined) form.set("researchPersonDaysHundredths", String(personDays));
+    if (projectId !== undefined) form.set("projectId", projectId);
     form.set("file", new Blob([bytes]), name);
     return api.request(f.salesA, "/api/attachments/upload", "POST", form);
   };
@@ -77,7 +81,7 @@ test("上传原报价与人工总额共同送三级审批，退回修改保留�
   assert.equal(deniedReplacement.status, 415);
   assert.equal(deniedReplacement.body.error.code, "QUOTE_WORD_SOURCE_DISABLED");
   assert.ok((await api.request(f.salesA, `/api/attachments/${legacyWord.id}/download`)).body.equals(wordSource));
-  const surveyReviewId = seedDemoSurveyReview(f.db, f.salesA, customer.id);
+  const surveyReviewId = seedDemoSurveyReview(f.db, f.salesA, customer.id, null, project.id);
   assert.equal((await api.request(f.salesA, submit, "POST", { surveyReviewId })).status, 200);
   const content = JSON.parse(f.db.prepare(`SELECT snapshot_json FROM quote_versions WHERE id = ?`).get(quote.id).snapshot_json);
   assert.equal(content.sourceKind, "UPLOADED");
@@ -125,10 +129,28 @@ test("上传原报价与人工总额共同送三级审批，退回修改保留�
   assert.ok((await api.request(f.salesA, `/api/attachment-snapshots/${priorVersion.attachments.items.find(item => !item.targetKey).id}/download`)).body.equals(original));
   const nextPrimary = next.attachments.items.find(item => !item.targetKey);
   assert.equal(nextPrimary.currentVersion.sha256, sha256(original));
-  assert.equal((await upload(nextId, replacement, "虚构调整报价.pdf", nextPrimary, "", 12000000, next.draftEtag, 1500)).status, 201);
-  assert.equal((await api.request(f.salesA, `/api/quote-versions/${nextId}`)).body.metadata.researchPersonDaysHundredths, 1500);
+  const replace = (projectId, requestKey) => upload(nextId, replacement, "虚构调整报价.pdf", nextPrimary, "", 12000000, next.draftEtag, 1500, projectId, requestKey);
+  assert.equal((await replace(unrelated.id)).body.error.code, "PROJECT_INVALID");
+  const unchanged = (await api.request(f.salesA, `/api/quote-versions/${nextId}`)).body;
+  assert.equal(unchanged.project.id, project.id);
+  assert.equal(unchanged.draftEtag, next.draftEtag);
+  assert.equal(unchanged.attachments.items.find(item => !item.targetKey).currentVersionId, nextPrimary.currentVersionId);
+  const requestKey = randomUUID();
+  const moved = await replace(destination.id, requestKey);
+  assert.equal(moved.status, 201);
+  assert.equal((await replace(destination.id, requestKey)).body.currentVersionId, moved.body.currentVersionId);
+  assert.equal((await replace(project.id, requestKey)).body.error.code, "ATTACHMENT_REQUEST_CONFLICT");
+  const currentDraft = (await api.request(f.salesA, `/api/quote-versions/${nextId}`)).body;
+  assert.equal(currentDraft.project.id, destination.id);
+  assert.equal(currentDraft.metadata.researchPersonDaysHundredths, 1500);
+  assert.equal((await api.request(f.salesA, `/api/quote-versions/${quote.id}`)).body.project.id, project.id);
+  assert.equal((await api.request(f.salesA, "/api/quotes")).body.items[0].project.id, destination.id);
   assert.equal(JSON.parse(f.db.prepare("SELECT snapshot_json FROM quote_versions WHERE id = ?").get(quote.id).snapshot_json).metadata.researchPersonDaysHundredths, 1250);
-  assert.equal((await api.request(f.salesA, `/api/quote-versions/${nextId}/submit`, "POST", { surveyReviewId })).status, 200);
+  assert.equal((await api.request(f.salesA, `/api/quote-versions/${nextId}/submit`, "POST", { surveyReviewId, expectedDraftEtag: next.draftEtag })).body.error.code, "DRAFT_VERSION_CHANGED");
+  assert.equal((await api.request(f.salesA, `/api/quote-versions/${nextId}/submit`, "POST", { surveyReviewId })).body.error.code, "QUOTE_SURVEY_REVIEW_INVALID");
+  const destinationReviewId = seedDemoSurveyReview(f.db, f.salesA, customer.id, null, destination.id);
+  assert.equal((await api.request(f.salesA, `/api/quote-versions/${nextId}/submit`, "POST", { surveyReviewId: destinationReviewId })).status, 200);
+  assert.equal((await api.request(f.salesA, `/api/uploaded-quotes/${nextId}`, "PATCH", { projectId: project.id, amountCents: 12000000, expectedDraftEtag: currentDraft.draftEtag })).body.error.code, "QUOTE_NOT_DRAFT");
   assert.equal((await api.request(f.manager, `/api/quote-versions/${nextId}/decision`, "POST", { decision: "APPROVED", comment: "" })).status, 200);
   assert.equal((await api.request(f.generalManager, `/api/quote-versions/${nextId}/decision`, "POST", { decision: "APPROVED", comment: "核对原文件通过" })).status, 200);
   const vpPending = await api.request(f.vp, `/api/quote-versions/${nextId}`);

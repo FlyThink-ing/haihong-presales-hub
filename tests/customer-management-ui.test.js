@@ -62,38 +62,27 @@ test("新增和编辑客户使用完整省市联动选项且保留历史值口�
   assert.match(appSource, /（历史值）/);
 });
 
-test("客户管理突出登记日期区间并固定档案弹窗视口", () => {
+test("客户列表按原型呈现登记日期筛选并保留独立档案入口", function(){
   const appSource = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
   const cssSource = fs.readFileSync(new URL("../web/app.css", import.meta.url), "utf8");
-  const tableViewStart = appSource.indexOf("const tableView =");
-  const tableViewEnd = appSource.indexOf("content.innerHTML =", tableViewStart);
-  const customerTableSource = appSource.slice(tableViewStart, tableViewEnd);
-
-  assert.match(appSource, /<legend>登记时间范围<\/legend>/);
-  assert.match(appSource, /<span>开始日期<\/span><input id="customer-registered-from"/);
-  assert.match(appSource, /<span>结束日期<\/span><input id="customer-registered-to"/);
-  assert.match(appSource, /customer-filter-primary/);
-  assert.match(appSource, /customer-filter-secondary/);
-  assert.match(appSource, /customer-stage-panel/);
-  assert.match(appSource, /<span>全部客户<\/span>/);
-  assert.doesNotMatch(appSource, /<label>客户状态<\/label><select id="customer-status"/);
-  assert.match(appSource, /<th>合作关系 \/ 项目概况<\/th>/);
+  const customerList = appSource.match(/async function renderCustomers\([\s\S]*?\n\}/)?.[0];
+  assert.ok(customerList);
+  assert.match(customerList, /date\("customer-registered-from", "登记开始日期", filters\.registeredFrom\)/);
+  assert.match(customerList, /date\("customer-registered-to", "登记结束日期", filters\.registeredTo\)/);
+  assert.match(customerList, /class="customer-registration-range" role="group" aria-label="登记时间范围"/);
+  assert.match(customerList, /class="card customer-prototype-filter"/);
+  assert.match(customerList, /customer-prototype-chips[\s\S]*?relation\("", "全部客户", allStageCount\)/);
+  assert.match(customerList, /<th>合作关系 \/ 项目概况<\/th>/);
+  assert.match(customerList, /class="text-button customer-name-link"[^>]*data-customer-open=/);
+  assert.match(customerList, /<th>查看客户档案<\/th>/);
   assert.match(customerFieldRendering().customerFormFields("customer-new", {}, [], ""), /for="customer-new-relationship">合作关系/);
-  assert.match(appSource, /点击客户名称进入完整档案/);
   assert.match(appSource, /编辑客户主档 \/ 合作关系/);
-  assert.doesNotMatch(appSource, /编辑客户主档 \/ 状态/);
-  assert.match(customerTableSource, /class="text-button customer-name-link" data-customer-open=/);
-  assert.doesNotMatch(customerTableSource, /<th>操作<\/th>/);
-  assert.doesNotMatch(customerTableSource, />查看档案<\/button>/);
-  assert.doesNotMatch(appSource, /data-customer-export/);
-  assert.doesNotMatch(appSource, /查看客户拜访 SOP/);
-  assert.doesNotMatch(appSource, /data-customer-view=/);
-  assert.doesNotMatch(appSource, /customer-kanban/);
+  assert.doesNotMatch(customerList, /id="customer-status"|data-customer-export|data-customer-view=|customer-kanban/);
+  assert.match(appSource, /data-action="return-customer-list"/);
   assert.match(appSource, /dialogClass: "customer-archive-dialog"/);
-  assert.match(cssSource, /\.dialog\.customer-archive-dialog \{[^}]*height: min\(820px, calc\(100vh - 60px\)\)/s);
   assert.match(cssSource, /\.customer-archive-dialog \.dialog-body \{[^}]*overflow-y: auto/s);
-  assert.match(cssSource, /\.region-select-pair \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/s);
-  assert.match(cssSource, /@media \(max-width: 520px\)[\s\S]*\.customer-filter-primary, \.customer-filter-secondary \{ grid-template-columns: 1fr; \}/);
+  assert.match(cssSource, /\.customer-prototype-fields \{[^}]*grid-template-columns: repeat\(4,minmax\(0,1fr\)\)/s);
+  assert.match(cssSource, /@media \(max-width: 940px\) \{ \.customer-prototype-fields \{ grid-template-columns: repeat\(2,minmax\(0,1fr\)\)/);
 });
 
 test("新增客户使用实际表单字段校验，售前自动归属且管理人员选择负责人", async () => {
@@ -205,8 +194,10 @@ test("调研记录归属变化后，标签页提醒和各项目数量同步刷�
   const workspace = { querySelector: () => tab, querySelectorAll: () => [first, second] };
   const panel = { dataset: { surveyRecordPanel: "c1" }, querySelector: () => rows, closest: () => workspace };
   let items = [{ project: { id: "p1" } }, { project: null }];
+  let inline = false;
   const context = vm.createContext({
-    document: { querySelector: () => null }, dialogRoot: { querySelector: () => panel }, dialogStack: [],
+    document: { querySelector: selector => selector.startsWith("#customer-detail-page") && inline ? { querySelector: () => panel } : null },
+    dialogRoot: { querySelector: () => inline ? null : panel }, dialogStack: [],
     state: {}, URLSearchParams, api: async () => ({ items }), surveyRecordRows: () => "记录列表", showToast: () => { throw new Error("刷新失败"); }
   });
   vm.runInContext(`${render}\n${refresh}`, context);
@@ -215,6 +206,7 @@ test("调研记录归属变化后，标签页提醒和各项目数量同步刷�
   assert.equal(first.textContent, "1 条调研");
   assert.equal(second.textContent, "0 条调研");
   assert.equal(tab.textContent, 2);
+  inline = true;
   items = [{ project: { id: "p2" } }];
   await context.refreshSurveyRecordViews("c1");
   assert.doesNotMatch(rows.innerHTML, /尚未关联项目/);

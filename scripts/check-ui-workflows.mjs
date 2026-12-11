@@ -12,7 +12,7 @@ import { Document, Packer, Paragraph } from "docx";
 import { createApp } from "../server/app.js";
 import { createUser, resetUserPassword } from "../server/auth-service.js";
 import { uploadContractTemplate, publishContractTemplate } from "../server/contract-template-service.js";
-import { createContact, createFollowup } from "../server/customer-activity-service.js";
+import { createContact, createFollowup, createProject } from "../server/customer-activity-service.js";
 import { createQuote, createUploadedQuote, decideQuote } from "../server/quote-service.js";
 import { uploadAttachment } from "../server/attachment-service.js";
 import { uploadContractVersion } from "../server/uploaded-contract-service.js";
@@ -90,6 +90,15 @@ const invoke = (name, ...args) => evaluate(`__ui.functions[${JSON.stringify(name
 const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
 const set = (selector, value) => evaluate(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); if (!field) throw new Error('缺少字段: ' + ${JSON.stringify(selector)}); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input', { bubbles: true })); field.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 const textOf = selector => evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent || ''`);
+async function assertPlainSubmissionTime(selector = 'td[data-label="发起时间"]') {
+  assert.match(await textOf(selector), /\d/);
+  assert.equal(await evaluate(`(() => {
+    const cell = document.querySelector(${JSON.stringify(selector)});
+    if (!cell) return false;
+    const css = getComputedStyle(cell);
+    return css.backgroundColor === 'rgba(0, 0, 0, 0)' && css.color === getComputedStyle(cell.parentElement).color;
+  })()`), true, "发起时间不应单独用颜色或底色突出");
+}
 async function attach(selector, filename, buffer) {
   const target = path.join(temp, filename);
   fs.writeFileSync(target, buffer);
@@ -229,6 +238,147 @@ try {
   const core = servers.find(item => item.profile === "CORE").url;
   const full = servers.find(item => item.profile === "FULL").url;
   await login(core, f.salesA, ownerSession);
+
+  await check("CORE/分组侧栏与自动跟进提醒", async () => {
+    const stale = addCustomerAndProject(f.db, f.salesA, "页面超期提醒").customer;
+    f.db.prepare("UPDATE customers SET registered_on = '2020-01-01' WHERE id = ?").run(stale.id);
+    assert.ok(!(await evaluate("Array.from(document.querySelectorAll('#nav [data-page]'),el=>el.dataset.page)")).some(key => ['map','sop','dashboard','surveys'].includes(key)));
+    await click('.sidebar-desktop-toggle');
+    assert.equal(await evaluate("document.querySelector('.app-shell').classList.contains('sidebar-collapsed')"), true);
+    assert.equal(await evaluate("document.querySelector('.sidebar').getBoundingClientRect().width"), 70);
+    await click('.sidebar-desktop-toggle');
+    assert.equal(await evaluate("document.querySelector('.sidebar').getBoundingClientRect().width"), 226);
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    try {
+      await wait("document.querySelector('#side-navigation').inert", "窄屏隐藏侧栏");
+      await click('.sidebar-mobile-toggle');
+      assert.equal(await evaluate("document.querySelector('.main').inert"), true);
+      await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+      assert.equal(await evaluate("document.querySelector('#side-navigation').inert"), true);
+      await click('.sidebar-mobile-toggle');
+      await click('#nav [data-page="reminders"]');
+      await wait("Boolean(document.querySelector('[data-reminder-filter=automatic]'))", "打开提醒中心");
+      assert.equal(await evaluate("document.querySelector('#side-navigation').inert"), true);
+      assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+    await click('[data-reminder-filter="automatic"]');
+    assert.match(await textOf('.reminder-results'), /页面超期提醒/);
+    await click(`[data-automatic-reminder="${stale.id}"] [data-reminder-target]`);
+    await wait(`Boolean(document.querySelector('[data-followup-new="${stale.id}"]'))`, "打开客户跟进记录");
+    await click(`[data-followup-new="${stale.id}"]`);
+    await click('input[name="followup-method"][value="ONLINE"]');
+    await set('#followup-content', '虚构补录跟进');
+    await submit(true);
+    await invoke('closeAllDialogs');
+    assert.doesNotMatch(await textOf('.reminder-results'), /页面超期提醒/);
+  }, { type: "workflow" });
+  await login(core, f.manager, managerSession);
+  await check("CORE/真实指派入口保存", async () => {
+    await invoke("go", "reminders");
+    assert.match(await textOf('[data-action="new-reminder"]'), /指派任务/);
+    await click('[data-action="new-reminder"]');
+    await wait("Boolean(document.querySelector('#reminder-title'))", "打开指派");
+    await set('#reminder-target', customer.id);
+    await set('#reminder-title', '虚构正式指派按钮');
+    await click("#reminder-time + .date-trigger");
+    await set(".date-year", "2030");
+    await set(".date-month", "0");
+    await click('[data-date-day="1"]');
+    await set(".date-hour", "10");
+    await set(".date-minute", "0");
+    await click(".date-apply");
+    assert.equal(await evaluate("document.querySelector('#reminder-time').value"), "2030-01-01T10:00");
+    await submit(true);
+    await click('[data-reminder-filter="assigned"]');
+    assert.match(await textOf('.reminder-results'), /虚构正式指派按钮/);
+  }, { type: "workflow" });
+  await login(core, f.salesA, ownerSession);
+  await check("CORE/筛选平铺，两项日期共用区域右侧一格", async () => {
+    await invoke("go", "customers");
+    try {
+      for (const [width, height] of [[1920, 1000], [1440, 1000], [941, 900], [940, 900], [390, 844], [320, 844]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        const result = await evaluate(`(() => {
+          const grid = document.querySelector(".customer-directory-filters");
+          const group = grid.querySelector(".customer-registration-range").getBoundingClientRect();
+          const start = document.querySelector("#customer-registered-from").getBoundingClientRect();
+          const end = document.querySelector("#customer-registered-to").getBoundingClientRect();
+          const region = document.querySelector("#customer-region").getBoundingClientRect();
+          const source = document.querySelector("#customer-source").getBoundingClientRect();
+          const sameDayRow = Math.abs(start.top - end.top) < 1 && start.right < end.left &&
+            start.width > 110 && end.width > 110 && group.right <= innerWidth;
+          const fullGrid = grid.children.length === 8 && [...grid.children].every(e => e.getBoundingClientRect().width > 0);
+          const twoRows = new Set([...grid.children].map(e => Math.round(e.getBoundingClientRect().top))).size === 2;
+          const besideRegion = start.left > region.right && Math.abs(start.top - region.top) <= 2 &&
+            Math.abs(group.left - source.left) < 1 && Math.abs(group.right - source.right) < 1;
+          const starsVisible = !!document.querySelector(".customer-prototype-chips #customer-starred-only")?.getClientRects().length;
+          return { ok: sameDayRow && fullGrid && starsVisible && (innerWidth <= 940 || (besideRegion && twoRows)), sameDayRow, fullGrid, starsVisible, besideRegion, twoRows };
+        })()`);
+        assert.equal(result.ok, true, width + "px: " + JSON.stringify(result));
+      }
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  }, { type: "responsive" });
+  await check("CORE/下拉菜单原生键盘交互与日期筛选", async () => {
+    await invoke("go", "customers");
+    const filter = "#customer-project-stage";
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#customer-project-stage')).appearance"), "base-select");
+    await evaluate("document.querySelector('#customer-project-stage').focus()");
+    const key = async key => {
+      const windowsVirtualKeyCode = { " ": 32, ArrowDown: 40, Enter: 13, Escape: 27 }[key];
+      const code = key === " " ? "Space" : key;
+      await cdp("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode, text: key === " " ? " " : undefined });
+      await cdp("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode });
+    };
+    await key(" ");
+    await wait("document.querySelector('#customer-project-stage').matches(':open')", "打开新版下拉菜单");
+    await key("ArrowDown");
+    await key("Enter");
+    assert.notEqual(await evaluate("document.querySelector('#customer-project-stage').value"), "");
+    await wait("__ui.apiPending === 0", "项目阶段筛选完成");
+    await click('[data-action="reset-customer-filters"]');
+    await wait("__ui.apiPending === 0 && document.querySelector('#customer-project-stage')?.value === ''", "重置筛选完成");
+    const date = "#customer-registered-from";
+    await wait("!!document.querySelector('#customer-registered-from + .date-trigger')", "加载日历入口");
+    await click(date + " + .date-trigger");
+    assert.equal(await evaluate("document.activeElement.matches('[data-date-day]')"), true);
+    await set(".date-year", "2024");
+    await set(".date-month", "1");
+    await click('[data-date-day="29"]');
+    assert.equal(await evaluate("document.querySelector('#customer-registered-from').value"), "2024-02-29");
+    await click('[data-action="search-customers"]');
+    await wait("__ui.apiPending === 0 && __ui.state.customerFilters.registeredFrom === '2024-02-29'", "沿用现有日期筛选");
+    await click(date + " + .date-trigger");
+    await key("Escape");
+    assert.equal(await evaluate("document.activeElement.matches('#customer-registered-from + .date-trigger')"), true);
+    await click(date + " + .date-trigger");
+    await click("[data-date-clear]");
+    assert.equal(await evaluate("document.querySelector('#customer-registered-from').value"), "");
+    await click('[data-action="reset-customer-filters"]');
+    await wait("__ui.apiPending === 0 && !__ui.state.customerFilters.registeredFrom", "清除日期筛选");
+  }, { type: "responsive" });
+  await check("CORE/手机日历不溢出且可取消", async () => {
+    try {
+      for (const width of [390, 320]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
+        await openForm("openCoreFollowupDialog", customer.id);
+        await click("#followup-date + .date-trigger");
+        assert.equal(await evaluate("(() => { const p=document.querySelector('.date-panel:popover-open'); if (!p) return false; const r=p.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && p.scrollWidth === p.clientWidth; })()"), true, "日历应完整处于视口");
+        const directory = path.join(repository, "outputs", "ui-check", "screenshots");
+        fs.mkdirSync(directory, { recursive: true });
+        const shot = await cdp("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(directory, "calendar-mobile-" + width + ".png"), Buffer.from(shot.data, "base64"));
+        await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        assert.equal(await evaluate("!!document.querySelector('.dialog #followup-date') && !document.querySelector('.date-panel:popover-open')"), true, "Escape 只应关闭日历");
+        await invoke("closeAllDialogs");
+      }
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  }, { type: "responsive" });
   await check("CORE/客户新增必填与保存", async () => {
     await openForm("openCustomerDialog"); await submit(/客户全称/);
     for (const [id, value] of Object.entries({ name: "虚构页面新增客户", "registered-on": "2026-12-08", relationship: "POTENTIAL", source: "演示-销售推荐", type: "演示-新客户", province: "广东省", city: "广州市", need: "虚构需求" })) await set(`#customer-new-${id}`, value);
@@ -302,8 +452,59 @@ try {
     await set(`[data-project-id="${project.id}"] [data-project-stage-select]`, '现场调研');
     await wait(`document.querySelector('[data-project-id="${project.id}"] [data-project-stage-select]').dataset.currentStage === '现场调研'`);
   }, { type: 'workflow' });
+  await check("CORE/客户原型：列表、独立详情、编辑和窄屏", async function checkCustomerPrototype(){
+    await invoke("go", "customers");
+    await set("#customer-search", customer.fullName);
+    await click('[data-action="search-customers"]');
+    await wait("document.querySelectorAll('#customer-directory tbody tr').length === 1", "客户筛选");
+    const open = `#customer-directory .customer-name-link[data-customer-open="${customer.id}"]`;
+    await click(open);
+    await wait("Boolean(document.querySelector('#customer-detail-title'))", "打开客户独立详情");
+    assert.equal(await textOf("#customer-detail-title"), customer.fullName);
+    assert.equal(await textOf("#customer-detail-page [data-customer-panel=overview] h2"), "客户主档");
+    assert.equal(await evaluate("document.querySelector('#customer-directory').hidden && !document.querySelector('.dialog')"), true);
+    for (const key of ["projects", "contacts", "followups", "survey-records", "quotes", "contracts", "overview"]) {
+      await click(`#customer-detail-page [data-customer-tab="${key}"]`);
+      assert.equal(await evaluate(`document.querySelector('#customer-detail-page [role=tabpanel]:not([hidden])').dataset.customerPanel`), key);
+    }
+    await click("#customer-detail-page [data-customer-edit]");
+    await wait("Boolean(document.querySelector('.customer-prototype-dialog'))", "编辑客户弹窗");
+    assert.equal(await evaluate("document.querySelector('#customer-edit-name').value"), customer.fullName);
+    await click('.customer-prototype-dialog .dialog-close');
+    await wait("!document.querySelector('.dialog')", "关闭编辑弹窗");
+    await click("#customer-detail-page [data-customer-edit]");
+    await wait("Boolean(document.querySelector('.customer-prototype-dialog #dialog-submit'))", "再次打开编辑");
+    await submit(true);
+    await wait("Boolean(document.querySelector('#customer-detail-title')) && !document.querySelector('.dialog')", "保存后留在独立详情");
+    await click("#customer-detail-page [data-customer-star]");
+    await wait("document.querySelector('#customer-detail-page [data-customer-star]').getAttribute('aria-pressed') === 'true' && __ui.apiPending === 0", "标星保留在详情");
+    await click("#customer-detail-page [data-customer-star]");
+    await wait("document.querySelector('#customer-detail-page [data-customer-star]').getAttribute('aria-pressed') === 'false' && __ui.apiPending === 0", "取消标星");
+    for (const width of [760, 390]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
+      await wait("document.querySelector('.sidebar').inert", "窄屏导航");
+      assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+    }
+    try {
+      await click('#customer-detail-page [data-action="return-customer-list"]');
+      await wait(`document.activeElement.matches(${JSON.stringify(open)})`, "返回列表及焦点");
+      assert.equal(await evaluate("document.querySelector('#customer-search').value"), customer.fullName);
+      assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+      assert.equal(await evaluate("document.querySelector('.customer-table-view').scrollWidth > document.querySelector('.customer-table-view').clientWidth"), true);
+      await click('[data-action="reset-customer-filters"]');
+      await wait("!document.querySelector('#customer-search').value", "重置客户筛选");
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+}, { type: "workflow" });
   await check("CORE/跟进汇总筛选", async () => {
     await invoke('go', 'customers'); await click('[data-customer-management-tab="followups"]'); await wait("Boolean(document.querySelector('#followup-summary-results'))");
+    try {
+      for (const width of [1920, 1440, 941, 390, 320]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        assert.equal(await evaluate("(() => { const grid=document.querySelector('.followup-summary-fields'); const row=[...grid.children].map(el=>el.getBoundingClientRect()); const a=grid.querySelector('#followup-from').getBoundingClientRect(), b=grid.querySelector('#followup-to').getBoundingClientRect(); return row.length===4 && a.right<b.left && Math.abs(a.top-b.top)<1 && b.right<=innerWidth && (innerWidth<=940 || row.every(r=>Math.abs(r.top-row[0].top)<1)); })()"), true, width + "px 日期并排，桌面条件同一行");
+      }
+    } finally { await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false }); }
     await assertHealthy();
   }, { type: 'navigation', page: 'followup-summary' });
   await check("CORE/上传报价完整保存", async () => {
@@ -326,17 +527,136 @@ try {
   await check("CORE/技术评审提交", async () => {
     await evaluate(`(() => {const trigger=document.querySelector('#content'); trigger.dataset.surveyReviewSubmit=${JSON.stringify(record.id)}; return __ui.functions.openSurveyReviewSubmission(trigger);})()`);
     await submit(/评审范围/); await set('#survey-review-scope', '虚构本次范围'); await submit(true);
+    await invoke("go", "survey-records");
+    const rowCell = `tr:has([data-survey-record-open="${record.id}"]) td[data-label="发起时间"]`;
+    await wait(`Boolean(document.querySelector(${JSON.stringify(rowCell)})?.textContent.trim().match(/\\d/))`, "调研列表显示发起时间");
+    await assertPlainSubmissionTime(rowCell);
+    await openForm("openSurveyRecordDetail", record.id);
+    await assertPlainSubmissionTime('.dialog td[data-label="发起时间"]');
+    assert.equal((await textOf('td[data-label="审核时间"]')).trim(), "—");
   }, { type: 'workflow' });
   const pendingReview = f.db.prepare("SELECT id FROM survey_feasibility_reviews WHERE survey_record_id = ? LIMIT 1").get(record.id);
   await login(core, f.manager, managerSession);
   await check("CORE/调研审批查看与处理", async () => { await openForm('openSurveyReview', pendingReview.id); await invoke('closeAllDialogs'); await openForm('openSurveyReview', pendingReview.id, {deciding:true}); await submit(); }, { type: 'form' });
   await check("CORE/报价审批退回原因与处理", async () => {
-    await openForm('openQuoteDecisionDialog', uploaded.id); await click('input[name="quote-decision"][value="REJECTED"]'); await set('#quote-comment', ''); await submit(/原因/); await set('#quote-comment', '虚构退回原因'); await submit(true);
+    await invoke("go", "quotes");
+    await assertPlainSubmissionTime(`tr:has([data-quote-view="${uploaded.id}"]) td[data-label="发起时间"]`);
+    await openForm('openQuoteDecisionDialog', uploaded.id);
+    await assertPlainSubmissionTime('.dialog td[data-label="发起时间"]');
+    await wait("document.querySelector('.quote-original-view .quote-pdf-page canvas')", "报价 PDF 渲染");
+    assert.match(await textOf('.quote-original-view [data-pdf-status]'), /上下滚动查看/);
+    assert.equal(await evaluate("(() => {const el=document.querySelector('.quote-original-view .quote-pdf-viewport'); el.scrollTop=100; return el.scrollTop>0})()"), true);
+    assert.match(await textOf('.quote-approval-summary'), /本次审批/);
+    await click('input[name="quote-decision"][value="REJECTED"]'); await set('#quote-comment', ''); await submit(/原因/); await set('#quote-comment', '虚构退回原因'); await submit(true);
   }, { type: 'workflow' });
   await check("CORE/合同审批退回原因与处理", async () => {
-    await openForm('openUploadedContractView', contract.id, true); await click('input[name="uploaded-contract-decision"][value="REJECTED"]'); await submit(/原因/); await set('#uploaded-contract-comment', '虚构合同退回原因'); await submit(true);
+    await invoke("go", "contracts");
+    await assertPlainSubmissionTime(`tr:has([data-uploaded-contract-view="${contract.id}"]) td[data-label="发起时间"]`);
+    await openForm('openUploadedContractView', contract.id, true);
+    await assertPlainSubmissionTime('.dialog td[data-label="发起时间"]');
+    await click('input[name="uploaded-contract-decision"][value="REJECTED"]'); await submit(/原因/); await set('#uploaded-contract-comment', '虚构合同退回原因'); await submit(true);
   }, { type: 'workflow' });
 
+  await login(core, f.salesA, ownerSession);
+  await check("CORE/报价退回后更换项目并按报价单重新送审", async () => {
+    const target = createProject(f.db, f.salesA, customer.id, { name: "虚构换项目检查" });
+    const draft = f.db.prepare("SELECT current_version_id AS id FROM quotes WHERE id = ?").get(uploaded.quoteId);
+    await openForm("openUploadedQuoteEditor", draft.id);
+    assert.equal(await evaluate("document.querySelector('#uploaded-quote-project').disabled"), false);
+    assert.equal(await evaluate("document.querySelector('#uploaded-quote-customer').disabled"), true);
+    await set("#uploaded-quote-project", target.id);
+    await submit(true);
+    await openForm("openQuoteView", uploaded.id);
+    assert.equal(await textOf(".quote-view-meta strong"), project.name);
+    await invoke("closeAllDialogs");
+    await openForm("openQuoteSubmitDialog", draft.id);
+    await set("#quote-requirement-source", "QUOTE_DOCUMENT");
+    await submit(true);
+    const saved = f.db.prepare("SELECT snapshot_json FROM quote_versions WHERE id = ?").get(draft.id);
+    const snapshot = JSON.parse(saved.snapshot_json);
+    assert.equal(snapshot.project.id, target.id);
+    assert.equal(snapshot.surveyReview, null);
+  }, { type: "workflow" });
+  await check("CORE/管理员授权和撤销历史报价开关处理人", async () => {
+    const sample = addCustomerAndProject(f.db, f.salesA, "网页历史报价处理人");
+    const selector = '[data-contract-legacy-operator="' + f.salesA.id + '"]';
+    await login(core, f.admin, adminSession);
+    await invoke("go", "settings");
+    await click("[data-settings-view=legacy-operators]");
+    await click(selector);
+    await wait("document.querySelector(" + JSON.stringify(selector) + ").dataset.assigned === 'false'", "授权保存");
+    await login(core, f.salesA, ownerSession);
+    await invoke("go", "customers");
+    await invoke("showCustomerDetailPage", sample.customer.id);
+    assert.equal(await evaluate("!!document.querySelector('#nav [data-page=settings]')"), false);
+    await click("[data-customer-legacy-access]");
+    await wait("!!document.querySelector('#legacy-access-enabled')", "授权者看到客户资格入口");
+    await set("#legacy-access-enabled", "true"); await submit(true);
+    await login(core, f.admin, adminSession);
+    await invoke("go", "settings");
+    await click("[data-settings-view=legacy-operators]");
+    await click(selector);
+    await wait("document.querySelector(" + JSON.stringify(selector) + ").dataset.assigned === 'true'", "撤销保存");
+    await login(core, f.salesA, ownerSession);
+    await invoke("go", "customers");
+    await invoke("showCustomerDetailPage", sample.customer.id);
+    assert.equal(await evaluate("!!document.querySelector('[data-customer-legacy-access]')"), false);
+  }, { type: "workflow" });
+  await check("CORE/历史报价免逐单复核且资格满 24 小时自动关闭", async () => {
+    const demo = addCustomerAndProject(f.db, f.salesA, "网页历史报价");
+    await login(core, f.admin, adminSession);
+    await invoke("go", "customers");
+    await invoke("showCustomerDetailPage", demo.customer.id);
+    assert.equal(await evaluate("document.querySelector('[data-customer-legacy-access]').parentElement === document.querySelector('[data-action=return-customer-list]').parentElement"), true);
+    await click("[data-customer-legacy-access]");
+    await wait("!!document.querySelector('#legacy-access-enabled')", "打开历史报价客户资格");
+    assert.equal(await evaluate("document.querySelector('#legacy-access-enabled').value"), "false");
+    assert.equal(await evaluate("!!document.querySelector('#legacy-access-reason')"), false);
+    await set("#legacy-access-enabled", "true");
+    await submit(true);
+
+    await login(core, f.salesA, ownerSession);
+    await invoke("go", "contracts");
+    await openForm("openUploadedContractEditor", demo.customer.id, null, demo.project.id);
+    await attach("#uploaded-contract-file", "synthetic-legacy-contract.pdf", pdf); await submit(true);
+    const versionId = f.db.prepare("SELECT current_version_id AS id FROM uploaded_contracts WHERE customer_id=?").get(demo.customer.id).id;
+    await click('[data-uploaded-contract-submit="' + versionId + '"]');
+    await wait("!!document.querySelector('.dialog-foot [data-uploaded-contract-legacy-request]')", "申请入口在弹窗底部");
+    assert.equal(await textOf(".dialog-foot [data-uploaded-contract-legacy-request]"), "申请历史报价");
+    assert.equal(await evaluate("!!document.querySelector('#dialog-submit')"), false);
+    await click("[data-uploaded-contract-legacy-request]");
+    await wait("!!document.querySelector('#legacy-proof-file')", "打开历史报价申请");
+    await set("#legacy-quoted-on", "2025-06-20");
+    await set("#legacy-contract-amount", "125000.00");
+    await set("#legacy-scope-note", "虚构项目范围与报价一致");
+    await attach("#legacy-proof-file", "synthetic-legacy-proof.pdf", pdf);
+    assert.equal(await evaluate("!!document.querySelector('.dialog-body input[type=checkbox]')"), false);
+    await submit(true);
+    assert.match(await textOf("#dialog-submit"), /历史报价送审/);
+    assert.equal(await textOf(".dialog-foot [data-uploaded-contract-legacy-request]"), "重新提交凭据");
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 320, height: 844, deviceScaleFactor: 1, mobile: false });
+    try {
+      assert.equal(await evaluate("(() => { const g=document.querySelector('.dialog-footer-actions'); const a=[...g.querySelectorAll('button')].map(b=>b.getBoundingClientRect()); return a.length===3 && a.every(b=>Math.abs(b.top-a[0].top)<1 && b.left>=0 && b.right<=innerWidth); })()"), true);
+    } finally { await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false }); }
+    await submit(true);
+    await openForm("openUploadedContractView", versionId);
+    assert.match(await textOf(".quote-system-panel"), /送审依据：历史报价/);
+    assert.match(await textOf(".quote-system-panel"), /客户历史报价资格/);
+    await invoke("closeAllDialogs");
+
+    f.db.prepare("UPDATE contract_legacy_quote_access SET changed_at=? WHERE customer_id=?")
+      .run(new Date(Date.now() - 25 * 3600000).toISOString(), demo.customer.id);
+    await login(core, f.admin, adminSession);
+    await invoke("go", "customers");
+    await invoke("showCustomerDetailPage", demo.customer.id);
+    await click("[data-customer-legacy-access]");
+    await wait("!!document.querySelector('#legacy-access-enabled')", "打开已过期的客户资格");
+    assert.equal(await evaluate("document.querySelector('#legacy-access-enabled').value"), "false");
+    assert.match(await textOf(".dialog-body"), /已到期关闭/);
+    await invoke("closeAllDialogs");
+    await invoke("go", "reminders");
+    assert.equal(await evaluate("!!document.querySelector('[data-reminder-filter=legacy-access]')"), false);
+  }, { type: "workflow" });
   await login(core, f.admin, adminSession); await invoke("go", "settings");
   for (const [label, name, args] of [
     ["新建账号", "openUserDialog", []], ["重置密码", "openPasswordResetDialog", [f.salesB.id]],
@@ -445,6 +765,26 @@ try {
   const loginActor=createUser(f.db,{username:'ui-login-'+randomUUID(),displayName:'虚构登录用户',password:loginSecret,role:'PRESALES',managerId:f.generalManager.id},f.admin.id);
   resetUserPassword(f.db,f.admin,loginActor.id,loginSecret);
   await cdp('Network.clearBrowserCookies'); await cdp('Page.navigate',{url:core}); await wait("Boolean(document.querySelector('#login-form'))",'登录页面');
+  await check("登录品牌：桌面、手机与窄屏", async function verifyBrandedLogin(){
+    const screenshots = path.join(repository, "outputs", "ui-check", "screenshots");
+    fs.mkdirSync(screenshots, { recursive: true });
+    try {
+      for (const [width, height] of [[1440, 950], [390, 844], [320, 640]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await wait("Boolean(document.querySelector('.haihong-brand-icon')?.naturalWidth)", "登录品牌图标加载");
+        assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "登录页不应横向溢出");
+        assert.equal(await evaluate("document.querySelector('#password').type"), "password");
+        assert.equal(await evaluate("document.querySelector('#password').autocomplete"), "current-password");
+        assert.equal(await evaluate(`getComputedStyle(document.querySelector('.login-frame')).gridTemplateColumns.split(' ').length`), width > 760 ? 2 : 1);
+        if (width > 320) {
+          const shot = await cdp("Page.captureScreenshot", { format: "png" });
+          fs.writeFileSync(path.join(screenshots, `login-brand-${width}.png`), Buffer.from(shot.data, "base64"));
+        }
+      }
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+}, { type: "responsive", page: "login" });
   await check('登录错误提示及强制改密',async()=>{
     await set('#username',loginActor.username); await set('#password',password()); await evaluate("document.querySelector('#login-form').requestSubmit()");
     await wait("document.querySelector('#login-error')?.textContent.includes('用户名或密码错误')",'登录错误提示');
@@ -452,16 +792,60 @@ try {
     await set('#current-password',loginSecret); await set('#new-password',freshSecret); await set('#confirm-password',password()); await evaluate("document.querySelector('#change-password-form').requestSubmit()");
     await wait("document.querySelector('#password-change-error')?.textContent.includes('不一致')",'密码不一致提示');
     await set('#confirm-password',freshSecret); await evaluate("document.querySelector('#change-password-form').requestSubmit()"); await wait("Boolean(document.querySelector('#nav'))",'改密后进入业务页面');
+    await wait("Boolean(document.querySelector('.haihong-brand-mark img')?.naturalWidth)", "登录后侧栏使用同一品牌图标");
   },{type:'workflow'});
+  await check("CORE/原型统一：业务筛选、设置标签和提醒搜索", async function crossCheckWorkspace() {
+  await login(core, f.admin, adminSession);
+  for (const key of ["survey-records", "quotes", "contracts", "templates"]) {
+    await invoke("go", key);
+    assert.equal(await evaluate("Boolean(document.querySelector('.workspace-filter .card-head h2') && document.querySelector('.workspace-results .customer-result-count'))"), true);
+  }
+  await invoke("go", "settings");
+  for (const key of ["dictionary", "categories", "backup", "accounts"]) {
+    await click(`[data-settings-view="${key}"]`);
+    assert.equal(await evaluate("document.querySelector('[data-settings-section]:not([hidden])').dataset.settingsSection"), key);
+    assert.equal(await evaluate('document.querySelector(\'[data-action="new-user"]\').hidden'), key !== "accounts");
+  }
+  await login(core, f.salesA, ownerSession);
+  await invoke("go", "reminders");
+  await click('[data-reminder-metric="all"]');
+  assert.equal(await evaluate("document.querySelector('[data-reminder-filter][aria-pressed=true]').dataset.reminderFilter"), "all");
+  await click('[data-reminder-filter="completed"]');
+  await set("#reminder-search", "虚构待办");
+  assert.match(await textOf(".reminder-results tbody"), /虚构待办/);
+  await set("#reminder-search", "不存在的提醒UI测试");
+  assert.match(await textOf(".reminder-results"), /暂无符合条件/);
+  await set("#reminder-search", "");
+}, { type: "workflow" });
   const imageDirectory=path.join(repository,'outputs','ui-check','screenshots'); fs.mkdirSync(imageDirectory,{recursive:true});
   for(const [label, width, height, actor, session, page, dialog] of [
     ['customers-desktop',1440,1000,f.salesA,ownerSession,'customers',null],
+    ['customers-mobile',390,844,f.salesA,ownerSession,'customers',null],
+    ['customer-detail-desktop',1440,1000,f.salesA,ownerSession,'customers',customer.id],
+    ['customer-detail-mobile',390,844,f.salesA,ownerSession,'customers',customer.id],
+    ['customer-edit-desktop',1440,1000,f.salesA,ownerSession,'customers',{ customer: customer.id }],
     ['settings-mobile',390,844,f.admin,adminSession,'settings',null],
     ['quote-desktop',1440,1000,f.salesA,ownerSession,'quotes',['openQuoteView',uploadedApproved.id]],
-    ['templates-mobile',390,844,f.admin,adminSession,'templates',null]
+    ['templates-mobile',390,844,f.admin,adminSession,'templates',null],
+    ['quotes-list-desktop',1440,1000,f.salesA,ownerSession,'quotes',null],
+    ['contracts-list-desktop',1440,1000,f.salesA,ownerSession,'contracts',null],
+    ['survey-list-desktop',1440,1000,f.salesA,ownerSession,'survey-records',null],
+    ['survey-detail-desktop',1440,1000,f.salesA,ownerSession,'survey-records',['openSurveyRecordDetail',record.id]],
+    ['reminders-desktop',1440,1000,f.salesA,ownerSession,'reminders',null],
+    ['templates-desktop',1440,1000,f.admin,adminSession,'templates',null],
+    ['settings-desktop',1440,1000,f.admin,adminSession,'settings',null]
   ]) await check(`截图核验/${label}`,async()=>{
     await login(core,actor,session); await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false}); await invoke('go',page);
-    if(dialog) await openForm(dialog[0],...dialog.slice(1));
+    if (Array.isArray(dialog)) await openForm(dialog[0],...dialog.slice(1));
+    else if (dialog) {
+      const id = dialog.customer || dialog;
+      await click(`#customer-directory .customer-name-link[data-customer-open="${id}"]`);
+      await wait("Boolean(document.querySelector('#customer-detail-title'))", "截图前打开详情");
+      if (dialog.customer) {
+        await click('#customer-detail-page [data-customer-edit]');
+        await wait("Boolean(document.querySelector('.customer-prototype-dialog'))", "截图前打开编辑弹窗");
+      }
+    }
     await evaluate('window.scrollTo(0,0)');
     await pause(350); const screenshot=await cdp('Page.captureScreenshot',{format:'png'}); fs.writeFileSync(path.join(imageDirectory,label+'.png'),Buffer.from(screenshot.data,'base64'));
   },{type:'visual',page});

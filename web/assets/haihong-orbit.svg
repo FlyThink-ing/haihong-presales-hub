@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 270" fill="none">
+  <defs>
+    <linearGradient id="rings" x1="60" y1="220" x2="460" y2="42" gradientUnits="userSpaceOnUse"><stop stop-color="#6574ff" stop-opacity=".14"/><stop offset=".5" stop-color="#668bff" stop-opacity=".72"/><stop offset="1" stop-color="#6bf3ff" stop-opacity=".72"/></linearGradient>
+    <radialGradient id="halo"><stop stop-color="#3d7afc" stop-opacity=".46"/><stop offset=".65" stop-color="#283cb2" stop-opacity=".17"/><stop offset="1" stop-color="#2538ac" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="270" cy="136" rx="260" ry="131" fill="url(#halo)"/>
+  <g stroke="#5983d7" stroke-opacity=".23" stroke-dasharray="2 6">
+    <path d="M270 8v254M16 137h508"/>
+    <circle cx="270" cy="137" r="103"/>
+  </g>
+  <g stroke="url(#rings)">
+    <ellipse cx="270" cy="137" rx="222" ry="72" transform="rotate(-14 270 137)"/>
+    <ellipse cx="270" cy="137" rx="164" ry="56" transform="rotate(-14 270 137)"/>
+    <ellipse cx="270" cy="137" rx="211" ry="54" transform="rotate(15 270 137)" stroke-opacity=".38"/>
+    <path d="M52 150h26l17 19m343-80h22l16-17"/>
+  </g>
+  <g fill="#80eeff"><circle cx="98" cy="169" r="3.5"/><circle cx="439" cy="89" r="4"/><circle cx="364" cy="181" r="2.6"/></g>
+  <g fill="#939eff"><circle cx="169" cy="99" r="2.8"/><circle cx="475" cy="72" r="2"/><circle cx="52" cy="150" r="2"/></g>
+</svg>

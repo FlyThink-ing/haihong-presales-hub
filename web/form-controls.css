@@ -1,0 +1,183 @@
+/* Keep the actual form controls native; only enhance their presentation. */
+:root {
+  --picker-ink: #172d4d;
+  --picker-border: #bdcde3;
+  --picker-blue: #2559cf;
+  --picker-soft: #edf3ff;
+  --picker-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath stroke='%23455e81' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+}
+
+select:not([multiple]):is(:not([size]), [size="1"]) {
+  appearance: none;
+  background-image: var(--picker-arrow);
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 16px;
+  padding-inline-end: 30px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+:is(.customer-prototype-fields, .customer-prototype-dialog) .field select:not([multiple]):is(:not([size]), [size="1"]) { padding-inline-end: 30px; }
+
+select:not([multiple]):enabled:hover,
+.field input:is([type="date"], [type="datetime-local"]):not(:disabled, :read-only):hover {
+  border-color: #829dc5;
+}
+
+select:not([multiple]):disabled { cursor: not-allowed; }
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select:not([multiple]):is(:not([size]), [size="1"]),
+  select:not([multiple]):is(:not([size]), [size="1"])::picker(select) {
+    appearance: base-select;
+  }
+
+  select:not([multiple]):is(:not([size]), [size="1"]) {
+    background-image: none;
+    padding-inline-end: 9px;
+  }
+
+  :is(.customer-prototype-fields, .customer-prototype-dialog) .field select:not([multiple]):is(:not([size]), [size="1"]) { padding-inline-end: 9px; }
+
+  select:not([multiple])::picker-icon {
+    content: "";
+    width: 16px;
+    height: 16px;
+    flex: none;
+    align-self: center;
+    background: var(--picker-arrow) center / 16px no-repeat;
+  }
+
+  select:not([multiple]):open::picker-icon { rotate: 180deg; }
+
+  select:not([multiple])::picker(select) {
+    max-inline-size: min(440px, calc(100vw - 24px));
+    max-block-size: min(340px, 48dvh);
+    padding: 5px;
+    border: 1px solid var(--picker-border);
+    border-radius: 12px;
+    color: var(--picker-ink);
+    background: white;
+    box-shadow: 0 12px 28px #203a5729;
+  }
+
+  select:not([multiple]):open { border-color: #7193cd; }
+
+  select:not([multiple]) option {
+    min-block-size: 36px;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    font: inherit;
+    line-height: 1.35;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  select:not([multiple]) option:checked { color: #1b4ab6; background: var(--picker-soft); }
+  select:not([multiple]) option:enabled:is(:hover, :focus-visible) { background: #e4edff; }
+  select:not([multiple]) option:disabled { color: #6a7687; }
+  select:not([multiple]) option::checkmark { order: 1; margin-inline-start: auto; color: var(--picker-blue); }
+
+  @media (pointer: coarse) {
+    select:not([multiple]) option { min-block-size: 44px; }
+  }
+
+  @media (forced-colors: active) {
+    select:not([multiple])::picker-icon { content: "⌄"; background: none; }
+    select:not([multiple]) option:checked { outline: 1px solid Highlight; }
+  }
+}
+
+.date-control { position: relative; display: grid; min-width: 0; }
+.field .date-control.date-control > input:is([type="date"], [type="datetime-local"]) {
+  padding-inline-end: 38px;
+  color-scheme: light;
+  min-width: 0;
+  min-height: 36px;
+}
+.date-control > input:is([type="date"], [type="datetime-local"])::-webkit-calendar-picker-indicator { display: none; }
+.date-trigger {
+  position: absolute;
+  inset: 2px 2px 2px auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #435e83;
+}
+.date-control:has(> input:is(:disabled, :read-only)) > .date-trigger { display: none; }
+.date-trigger:is(:hover, [aria-expanded="true"]) { background: var(--picker-soft); color: var(--picker-blue); }
+
+.date-panel {
+  position: fixed;
+  inset: auto;
+  width: min(332px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  margin: 0;
+  padding: 11px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--picker-border);
+  border-radius: 14px;
+  color: var(--picker-ink);
+  background: white;
+  box-shadow: 0 16px 36px #203a5733;
+  font-size: 13px;
+}
+.date-panel-header, .date-panel-footer, .date-clock { display: flex; align-items: center; gap: 6px; }
+.date-panel-header { justify-content: space-between; }
+.date-panel button { min-height: 35px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: inherit; }
+.date-panel button:enabled:hover { color: #1b4ab6; background: var(--picker-soft); }
+.date-panel button:disabled { opacity: .55; cursor: not-allowed; }
+.date-panel .date-nav { flex: 0 0 38px; font-size: 20px; line-height: 1; }
+.date-panel .date-year, .date-panel .date-month, .date-panel .date-clock input {
+  width: auto;
+  min-width: 0;
+  height: 35px;
+  padding: 4px 7px;
+  border: 1px solid var(--picker-border);
+  border-radius: 7px;
+  color: inherit;
+  background-color: white;
+  font: inherit;
+}
+.date-panel .date-year { width: 75px; }
+.date-panel .date-month { padding-inline-end: 25px; background-position: right 5px center; }
+@supports (appearance: base-select) and selector(::picker(select)) {
+  .date-panel .date-month { padding-inline-end: 5px; }
+}
+.date-week, .date-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
+.date-week { margin-top: 8px; padding-block: 4px; color: #526783; font-weight: 600; }
+.date-days button { padding: 0; font-variant-numeric: tabular-nums; }
+.date-days button[aria-current="date"] { border-color: #a0b9e7; color: #1b4ab6; }
+.date-days button[aria-pressed="true"],
+.date-panel .date-apply {
+  color: white;
+  background: var(--picker-blue);
+  border-color: var(--picker-blue);
+  font-weight: 650;
+}
+.date-days button[aria-pressed="true"]:hover,
+.date-panel .date-apply:enabled:hover { color: white; background: #1a47ab; }
+.date-panel-footer { justify-content: space-between; border-top: 1px solid #e3eaf4; margin-top: 9px; padding-top: 8px; }
+.date-panel-footer button { padding-inline: 10px; white-space: nowrap; }
+.date-clock { margin-top: 8px; }
+.date-clock[hidden], .date-panel [hidden] { display: none; }
+.date-panel .date-clock input { width: 60px; text-align: center; }
+.date-panel .date-error { display: block; min-height: 0; color: var(--danger); }
+.date-panel .date-error:empty { display: none; }
+
+@media (max-width: 600px) {
+  :is(.customer-registration-range, .followup-date-range) .date-trigger { width: 28px; }
+  :is(.customer-registration-range, .followup-date-range) .field .date-control > input[type="date"] { padding-inline-end: 31px; }
+  .date-panel button { min-height: 39px; }
+  .date-control > input:is([type="date"], [type="datetime-local"]) { min-height: 42px; }
+}
+@media (forced-colors: active) {
+  .date-days button[aria-pressed="true"] { outline: 2px solid Highlight; }
+}

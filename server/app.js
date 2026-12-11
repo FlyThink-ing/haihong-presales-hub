@@ -4,16 +4,17 @@ import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { changeOwnPassword, changeUserManager, createUser, getSession, login, logout, resetUserPassword, setUserActive, updateOwnProfile } from "./auth-service.js";
-import { createCustomer, deleteCustomer, getCustomer, listCustomers, setCustomerStar, supplementCustomerRegisteredOn, transferCustomer, updateCustomer, updateCustomerMapPoint } from "./customer-service.js";
+import { createCustomer, deleteCustomer, getCustomer, getCustomerDashboardCounts, listCustomers, setCustomerStar, supplementCustomerRegisteredOn, transferCustomer, updateCustomer, updateCustomerMapPoint } from "./customer-service.js";
 import { createContact, createFollowup, createProject, listContacts, listFollowups, listProjects, summarizeFollowups, updateContact, updateFollowup, updateProject } from "./customer-activity-service.js";
 import { getCoreCustomerWorkspace, getCustomerWorkspace } from "./customer-workspace-service.js";
 import { createCustomerDictionaryOption, deleteCustomerDictionaryOption, listCustomerDictionaryCandidates, listCustomerDictionaryOptions, updateCustomerDictionaryOption } from "./customer-dictionary-service.js";
 import { archiveContractFile, confirmSignedContractCustomerStatus, createContractDraft, generateContractDocument, getContract, getContractFileDownload, listContracts, preflightContract, updateContractDraft, updateSigningNotes, voidContract } from "./contract-service.js";
-import { decideUploadedContract, getUploadedContract, getUploadedContractFile, listContractApprovedQuotes, listUploadedContracts, setUploadedContractProject, submitUploadedContract, uploadContractVersion } from "./uploaded-contract-service.js";
+import { decideUploadedContract, getContractLegacyAccess, getUploadedContract, getUploadedContractFile, getUploadedContractLegacyQuoteFile, listContractApprovedQuotes, listUploadedContracts, requestUploadedContractLegacyQuote, setContractLegacyAccess, setUploadedContractProject, submitUploadedContract, uploadContractVersion } from "./uploaded-contract-service.js";
 import { getContractTemplateDownload, listContractTemplates, publishContractTemplate, uploadContractTemplate } from "./contract-template-service.js";
 import { AppError, assert, CUSTOMER_STATUSES, ROLES } from "./domain.js";
 import { applyQuotePriceAdjustment, listPendingQuotes, listQuotes, createApprovedQuoteRevision, createQuote, createUploadedQuote, updateUploadedQuote, deleteQuote, decideQuote, getQuoteVersion, submitQuote, updateQuoteDraft } from "./quote-service.js";
 import { actOnReminder, createReminder, listReminderEvents, listReminderRelatedTargets, listReminders } from "./reminder-service.js";
+import { listStaleFollowupAlerts } from "./followup-alert-service.js";
 import { validateMapResource } from "./map-resource.js";
 import { getMapOverview } from "./map-service.js";
 import { exportApprovedQuoteDocx, exportSurveyDocx, exportCustomerFollowupsDocx, previewUnapprovedQuoteDocx } from "./docx-service.js";
@@ -31,6 +32,7 @@ import { createSopDocument, getSopDocument, listSopDocuments, listSopFilters, li
 import { getBackupStatusStore, safeBackupErrorCode } from "./backup-status-service.js";
 import { deleteAttachment, getAttachmentDownload, getAttachmentPreview, getAttachmentSnapshotDownload, getAttachmentSnapshotPreview, listAttachments, listAttachmentSnapshot, listSurveyAttachments, uploadAttachment, validateQuoteAttachmentFormat } from "./attachment-service.js";
 import { ATTACHMENT_FORMAT_LIMITS } from "./attachment-format.js";
+import { listContractLegacyOperators, setContractLegacyOperator } from "./contract-legacy-operator-service.js";
 import { buildAttachmentPreview } from "./attachment-preview.js";
 import { getQuoteReview, previewQuoteReviewBoundary, runQuoteReview, runAutomaticQuoteReview } from "./quote-review-service.js";
 import { preflightQuoteFile, currentQuoteBinding } from "./quote-binding-service.js";
@@ -155,7 +157,7 @@ function runtimeView(config) {
     dataMode: config.dataMode === "PRODUCTION" ? "PRODUCTION" : "TEST",
     ...(config.workbookViewer ? { surveyWorkbookSource: true } : {}),
     enabledModules: core
-      ? ["customers", "quotes", "survey-records", "contracts", "templates", "admin"]
+      ? ["customers", "quotes", "survey-records", "contracts", "templates", "reminders", "admin"]
       : ["dashboard", "customers", "map", "surveys", "quotes", "survey-records", "templates", "contracts", "sop", "reminders", "imports", "admin"]
   };
 }
@@ -213,7 +215,7 @@ export function createApp({ db, config, logger = console }) {
   app.use(express.json({ limit: "256kb", type: "application/json" }));
 
   app.get("/api/health", (_req, res) => res.json({ ok: true, service: "haihong-presales-hub" }));
-  app.get("/api/runtime", (_req, res) => res.json(runtimeView(config)));
+  app.get("/api/runtime", (_req, res) => res.set("Cache-Control", "no-store").json({ ...runtimeView(config), contractLegacyQuotes: true, contractLegacyOperators: true }));
   if (workbookViewer) app.get("/api/survey-workbook-source/:ticket", workbookViewer.source);
   app.post("/api/auth/login", createLoginLimiter(), (req, res, next) => {
     try {
@@ -239,7 +241,6 @@ export function createApp({ db, config, logger = console }) {
 
   if (config.launchProfile === "CORE") {
     app.use("/api/dashboard", moduleDisabled("工作台"));
-    app.use("/api/reminders", moduleDisabled("提醒"));
     app.use("/api/map", moduleDisabled("分布地图"));
     app.use("/api/surveys", moduleDisabled("软件调研"));
     app.use("/api/survey-templates", moduleDisabled("软件调研"));
@@ -311,6 +312,8 @@ export function createApp({ db, config, logger = console }) {
   app.use("/api/template-center", (_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); });
   app.use("/api/admin/template-categories", (_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); });
   app.get("/api/template-center/categories", (req, res) => res.json({ items: listTemplateCategories(db, req.user) }));
+  app.get("/api/admin/contract-legacy-operators", (req, res) => res.set("Cache-Control", "private, no-store").json({ items: listContractLegacyOperators(db, req.user) }));
+  app.put("/api/admin/contract-legacy-operators/:id", (req, res) => res.json(setContractLegacyOperator(db, req.user, req.params.id, req.body?.assigned)));
   app.get("/api/admin/template-categories", (req, res) => res.json({ items: listTemplateCategories(db, req.user, { includeDisabled: true }) }));
   app.post("/api/admin/template-categories", (req, res) => res.status(201).json(createTemplateCategory(db, req.user, req.body)));
   app.patch("/api/admin/template-categories/:id", (req, res) => res.json(updateTemplateCategory(db, req.user, req.params.id, req.body)));
@@ -348,7 +351,8 @@ export function createApp({ db, config, logger = console }) {
   });
 
   app.get("/api/dashboard", (req, res) => {
-    const customers = listCustomers(db, req.user);
+    const customerCounts = getCustomerDashboardCounts(db, req.user);
+    const recentCustomers = listCustomers(db, req.user, {}, { limit: 5 });
     const projects = listProjects(db, req.user).filter(project => project.active);
     const reminders = listReminders(db, req.user, { view: "mine", includeCompleted: false });
     const now = Date.now();
@@ -361,8 +365,7 @@ export function createApp({ db, config, logger = console }) {
       return item.status === "PENDING" && time >= now && time <= sevenDays;
     });
     res.json({
-      customerCount: customers.length,
-      customerStatusCounts: Object.fromEntries(customers.map(customer => customer.status).filter((value, index, all) => all.indexOf(value) === index).map(status => [status, customers.filter(customer => customer.status === status).length])),
+      ...customerCounts,
       projectStageCounts: Object.fromEntries([...CUSTOMER_STATUSES, "UNCONFIRMED"].map(stage => [stage, projects.filter(project => (project.stage || "UNCONFIRMED") === stage).length])),
       reminderSummary: {
         pendingConfirmation: confirmations.length,
@@ -382,7 +385,7 @@ export function createApp({ db, config, logger = console }) {
         finalDiscountCents: item.finalDiscountCents,
         submittedAt: item.submittedAt
       })),
-      recentCustomers: customers.slice(0, 5)
+      recentCustomers
     });
   });
 
@@ -404,6 +407,8 @@ export function createApp({ db, config, logger = console }) {
   app.post("/api/customers", (req, res) => res.status(201).json(createCustomer(db, req.user, req.body, { requireCompleteManual: true })));
   app.get("/api/customers/followup-summary", (req, res) => res.set("Cache-Control", "private, no-store").json(summarizeFollowups(db, req.user, req.query)));
   app.get("/api/customers/:id", (req, res) => res.json(getCustomer(db, req.user, req.params.id, { companyDirectory: true })));
+  app.get("/api/customers/:id/contract-legacy-access", (req, res) => res.set("Cache-Control", "private, no-store").json(getContractLegacyAccess(db, req.user, req.params.id)));
+  app.put("/api/customers/:id/contract-legacy-access", (req, res) => res.json(setContractLegacyAccess(db, req.user, req.params.id, req.body || {})));
   app.put("/api/customers/:id/star", (req, res) => res.json(setCustomerStar(db, req.user, req.params.id, req.body)));
   app.get("/api/customers/:id/core-workspace", (req, res) => res.json(getCoreCustomerWorkspace(db, req.user, req.params.id)));
   app.get("/api/customers/:id/workspace", (req, res) => res.json(getCustomerWorkspace(db, req.user, req.params.id)));
@@ -536,7 +541,20 @@ export function createApp({ db, config, logger = console }) {
   });
 
   app.get("/api/reminders", (req, res) => res.json({ items: listReminders(db, req.user, { view: String(req.query.view || "mine"), includeCompleted: req.query.includeCompleted !== "false" }) }));
-  app.get("/api/reminders/related-targets", (req, res) => res.json({ items: listReminderRelatedTargets(db, req.user, String(req.query.customerId || "")) }));
+  app.get("/api/reminders/center", (req, res) => {
+    const automatic = listStaleFollowupAlerts(db, req.user);
+    if (req.query.summary === "true") {
+      const pending = listReminders(db, req.user, { includeCompleted: false });
+      return res.json({ count: pending.length + automatic.length });
+    }
+    const mine = listReminders(db, req.user, { activeFirst: true });
+    const assigned = [ROLES.ADMIN, ROLES.MANAGER, ROLES.VP].includes(req.user.role) ? listReminders(db, req.user, { view: "assigned", activeFirst: true }) : [];
+    res.json({ mine, assigned, automatic });
+  });
+  app.get("/api/reminders/related-targets", (req, res) => {
+    const items = listReminderRelatedTargets(db, req.user, String(req.query.customerId || ""));
+    res.json({ items: config.launchProfile === "CORE" ? items.filter(item => ["CONTACT", "FOLLOWUP", "QUOTE_VERSION"].includes(item.type)) : items });
+  });
   app.get("/api/reminders/:id/events", (req, res) => res.json({ items: listReminderEvents(db, req.user, req.params.id) }));
   app.get("/api/reminders/targets", (req, res) => {
     let rows;
@@ -547,15 +565,26 @@ export function createApp({ db, config, logger = console }) {
         JOIN users u ON u.id = c.owner_id
         JOIN quotes q ON q.customer_id = c.id
         JOIN quote_versions qv ON qv.quote_id = q.id
-        WHERE c.deleted_at IS NULL AND q.deleted_at IS NULL AND (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP')) AND u.is_active = 1
+        WHERE c.deleted_at IS NULL AND q.deleted_at IS NULL AND (qv.status = 'APPROVED' OR (qv.status = 'PENDING_VP' AND COALESCE(qv.approval_stage, 'VP') = 'VP')) AND u.is_active = 1 AND u.role = 'PRESALES'
         ORDER BY c.full_name
       `).all();
     } else {
-      rows = listCustomers(db, req.user).map(customer => ({ customer_id: customer.id, full_name: customer.fullName, owner_id: customer.owner.id, owner_name: customer.owner.displayName }));
+      rows = db.prepare(`
+        SELECT c.id AS customer_id, c.full_name, c.owner_id, u.display_name AS owner_name
+        FROM customers c JOIN users u ON u.id = c.owner_id
+        WHERE c.deleted_at IS NULL AND u.role = 'PRESALES' AND u.is_active = 1
+          AND (? = 'ADMIN' OR (? = 'MANAGER' AND u.manager_id = ?) OR (? = 'PRESALES' AND u.id = ?))
+        ORDER BY c.full_name, c.id
+      `).all(req.user.role, req.user.role, req.user.id, req.user.role, req.user.id);
     }
     res.json({ items: rows.map(row => ({ customerId: row.customer_id, customerName: row.full_name, assigneeId: row.owner_id, assigneeName: row.owner_name })) });
   });
-  app.post("/api/reminders", (req, res) => res.status(201).json(createReminder(db, req.user, req.body)));
+  app.post("/api/reminders", (req, res) => {
+    if (config.launchProfile === "CORE" && ["SURVEY", "CONTRACT"].includes(String(req.body?.relatedType || "").trim())) {
+      throw new AppError(400, "REMINDER_RELATED_TARGET_INVALID", "当前版本不开放此关联业务对象");
+    }
+    res.status(201).json(createReminder(db, req.user, req.body));
+  });
   app.patch("/api/reminders/:id", (req, res) => res.json(actOnReminder(db, req.user, req.params.id, req.body)));
 
   app.get("/api/map", (req, res) => res.json(getMapOverview(db, config.storagePath, req.user, customerFilters(req.query))));
@@ -615,6 +644,15 @@ export function createApp({ db, config, logger = console }) {
   app.patch("/api/uploaded-contracts/:id/project", (req, res) => res.json(setUploadedContractProject(db, req.user, req.params.id, req.body || {})));
   app.post("/api/uploaded-contracts/:id/versions", contractUpload.single("file"), async (req, res) => res.status(201).json(await uploadContractVersion(db, config, req.user, req.body, req.file, req.params.id)));
   app.get("/api/uploaded-contracts/:id/approved-quotes", (req, res) => res.json({ items: listContractApprovedQuotes(db, req.user, req.params.id) }));
+  app.post("/api/uploaded-contracts/:id/legacy-quote", (req, res, next) => {
+    if (!["ADMIN", "PRESALES"].includes(req.user.role)) throw new AppError(403, "UPLOADED_CONTRACT_WRITE_FORBIDDEN", "只有客户负责人或管理员可以申请");
+    next();
+  }, attachmentUpload.single("file"), async (req, res) => res.status(201).json(await requestUploadedContractLegacyQuote(db, config, req.user, req.params.id, req.body || {}, req.file)));
+  app.get("/api/uploaded-contracts/:id/legacy-quote/:requestId/download", (req, res) => {
+    const file = getUploadedContractLegacyQuoteFile(db, config, req.user, req.params.id, req.params.requestId);
+    res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.downloadName)}` });
+    res.type(file.mimeType).send(file.buffer);
+  });
   app.post("/api/uploaded-contracts/:id/submit", (req, res) => res.json(notifyApproval("CONTRACT", "SUBMITTED", req.params.id,
     () => submitUploadedContract(db, config, req.user, req.params.id, req.body || {}))));
   app.post("/api/uploaded-contracts/:id/decision", (req, res) => res.json(notifyApproval("CONTRACT", "DECIDED", req.params.id,

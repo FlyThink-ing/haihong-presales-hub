@@ -1,10 +1,11 @@
 import { listContacts, listFollowups, listProjects } from "./customer-activity-service.js";
 import { listContracts } from "./contract-service.js";
+import { canManageContractLegacyAccess } from "./contract-legacy-operator-service.js";
 import { listUploadedContracts } from "./uploaded-contract-service.js";
 import { getCustomer } from "./customer-service.js";
 import { MANAGER_POSITIONS, ROLES } from "./domain.js";
 import { canReadAllCustomersAndQuotes, canReadCustomer } from "./permissions.js";
-import { getQuoteVersion } from "./quote-service.js";
+import { listCustomerQuoteSummaries } from "./quote-service.js";
 import { listCustomerReminders } from "./reminder-service.js";
 import { listSurveys } from "./survey-service.js";
 import { listSurveyRecords } from "./survey-record-service.js";
@@ -103,28 +104,6 @@ function customerAuditLogs(db, customer, { contacts, followups, projects, remind
   }));
 }
 
-function quoteSummary(quote) {
-  return {
-    id: quote.id,
-    quoteId: quote.quoteId,
-    quoteNumber: quote.quoteNumber,
-    versionLabel: quote.versionLabel,
-    isCurrent: quote.isCurrent,
-    status: quote.status,
-    currentApprovalStage: quote.currentApprovalStage,
-    sourceKind: quote.sourceKind,
-    pendingManager: quote.pendingManager,
-    pendingManagerIssue: quote.pendingManagerIssue,
-    project: quote.project,
-    subtotalTaxedCents: quote.subtotalTaxedCents,
-    finalDiscountCents: quote.finalDiscountCents,
-    submittedAt: quote.submittedAt,
-    submittedBy: quote.submittedBy,
-    createdAt: quote.createdAt,
-    approvals: quote.approvals
-  };
-}
-
 function contractSummary(contract) {
   return {
     id: contract.id,
@@ -151,10 +130,7 @@ export function getCustomerWorkspace(db, actor, customerId) {
   const projects = listProjects(db, actor, customerId);
   const reminders = listCustomerReminders(db, actor, customerId);
   const surveys = listSurveys(db, actor).filter(item => item.customer.id === customerId);
-  const quotes = db.prepare(`
-    SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
-    WHERE q.customer_id = ? AND q.deleted_at IS NULL ORDER BY q.created_at DESC, qv.revision DESC
-  `).all(customerId).map(row => getQuoteVersion(db, actor, row.id));
+  const quotes = listCustomerQuoteSummaries(db, actor, customerId);
   const contracts = listContracts(db, actor).filter(item => item.customer.id === customerId);
   const storedFiles = customerStoredFiles(db, customerId, surveys, quotes);
   const archivedContractFiles = contractFiles(contracts);
@@ -171,7 +147,8 @@ export function getCustomerWorkspace(db, actor, customerId) {
       canEditCustomer: canWrite,
       canMaintainActivity: canWrite,
       canSupplementRegisteredOn: !customer.registeredOn && [ROLES.PRESALES, ROLES.MANAGER, ROLES.ADMIN].includes(actor.role),
-      canCreateReminder: [ROLES.PRESALES, ROLES.MANAGER, ROLES.ADMIN].includes(actor.role)
+      canCreateReminder: [ROLES.PRESALES, ROLES.MANAGER, ROLES.ADMIN].includes(actor.role),
+      canManageContractLegacyAccess: canManageContractLegacyAccess(db, actor)
     },
     projects,
     contacts,
@@ -179,7 +156,7 @@ export function getCustomerWorkspace(db, actor, customerId) {
     reminders,
     surveys,
     surveyRecords: listSurveyRecords(db, actor, { customerId }),
-    quotes: quotes.map(quoteSummary),
+    quotes,
     uploadedContracts: listUploadedContracts(db, actor, customerId),
     contracts: contracts.map(contractSummary),
     files,
@@ -192,10 +169,7 @@ export function getCoreCustomerWorkspace(db, actor, customerId) {
   const customer = getCustomer(db, actor, customerId, { companyDirectory: true });
   const contacts = listContacts(db, actor, customerId, { companyDirectory: true });
   const canReadFollowups = canReadCustomer(db, actor, customerId);
-  const quotes = db.prepare(`
-    SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
-    WHERE q.customer_id = ? AND q.deleted_at IS NULL ORDER BY q.created_at DESC, qv.revision DESC
-  `).all(customerId).map(row => getQuoteVersion(db, actor, row.id));
+  const quotes = listCustomerQuoteSummaries(db, actor, customerId);
   const canWrite = actor.role === ROLES.ADMIN || (actor.role === ROLES.PRESALES && customer.owner.id === actor.id);
   return {
     customer,
@@ -205,11 +179,12 @@ export function getCoreCustomerWorkspace(db, actor, customerId) {
       canMaintainActivity: canWrite,
       canSupplementRegisteredOn: !customer.registeredOn && (
         canWrite || (actor.role === ROLES.MANAGER && actor.positionCode === MANAGER_POSITIONS.GENERAL_MANAGER && canReadCustomer(db, actor, customerId))
-      )
+      ),
+      canManageContractLegacyAccess: canManageContractLegacyAccess(db, actor)
     },
     contacts,
     ...(canReadFollowups ? { followups: listFollowups(db, actor, customerId, { basic: true }), surveyRecords: listSurveyRecords(db, actor, { customerId }) } : {}),
-    quotes: quotes.map(quoteSummary),
+    quotes,
     uploadedContracts: listUploadedContracts(db, actor, customerId)
   };
 }

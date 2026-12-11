@@ -157,12 +157,12 @@ export function chineseMoneyUpper(cents) {
 
 function quoteRow(db, versionId) {
   const row = db.prepare(`
-    SELECT qv.*, q.customer_id, q.project_id, q.quote_number,
+    SELECT qv.*, q.customer_id, p.id AS project_id, q.quote_number,
       c.full_name AS customer_name, p.name AS project_name
     FROM quote_versions qv
     JOIN quotes q ON q.id = qv.quote_id
     JOIN customers c ON c.id = q.customer_id
-    JOIN projects p ON p.id = q.project_id
+    JOIN projects p ON p.id = COALESCE(json_extract(qv.snapshot_json, '$.project.id'), q.project_id)
     WHERE qv.id = ?
   `).get(versionId);
   if (!row) throw new AppError(404, "QUOTE_VERSION_NOT_FOUND", "报价版本不存在");

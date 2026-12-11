@@ -23,7 +23,7 @@ test("CORE 模式开放客户、报价、合同审批和管理员必要能力", 
   try {
     const runtime = await api.request(f.salesA, "/api/runtime");
     assert.equal(runtime.status, 200);
-    assert.deepEqual(runtime.body, { launchProfile: "CORE", dataMode: "TEST", enabledModules: ["customers", "quotes", "survey-records", "contracts", "templates", "admin"] });
+    assert.deepEqual(runtime.body, { launchProfile: "CORE", dataMode: "TEST", enabledModules: ["customers", "quotes", "survey-records", "contracts", "templates", "reminders", "admin"], contractLegacyQuotes: true, contractLegacyOperators: true });
 
     assert.equal((await api.request(f.salesA, "/api/customers")).status, 200);
     assert.equal((await api.request(f.salesA, "/api/quotes")).status, 200);
@@ -54,7 +54,7 @@ test("CORE 模式开放客户、报价、合同审批和管理员必要能力", 
       assert.ok(directory.body.filterOptions.owners.some(owner => owner.id === f.salesOther.id));
       const entry = await api.request(actor, `/api/customers/${outside.customer.id}/core-workspace`);
       assert.equal(entry.status, 200);
-      assert.deepEqual(entry.body.permissions, { canEditCustomer: false, canMaintainActivity: false, canSupplementRegisteredOn: false });
+      assert.deepEqual(entry.body.permissions, { canEditCustomer: false, canMaintainActivity: false, canSupplementRegisteredOn: false, canManageContractLegacyAccess: false });
       assert.equal("followups" in entry.body, false);
       assert.equal(entry.body.contacts[0].name, "虚构跨团队联系人");
       assert.equal(entry.body.quotes[0].currentApprovalStage, "MANAGER");
@@ -76,7 +76,6 @@ test("CORE 模式开放客户、报价、合同审批和管理员必要能力", 
 
     const blocked = [
       "/api/dashboard",
-      "/api/reminders",
       "/api/map",
       "/api/surveys",
       "/api/contracts",
@@ -250,7 +249,7 @@ test("首发页面使用运行时能力控制入口且没有自助注册文案",
   const allowed = source.match(/function pageAllowed\([\s\S]*?\n\}/)?.[0];
   const nav = source.match(/function navItems\([\s\S]*?\n\}/)?.[0];
   assert.ok(allowed && nav);
-  const context = vm.createContext({ state: { runtime: { enabledModules: ["survey-records"] } }, isCoreLaunch: () => true });
+  const context = vm.createContext({ state: { runtime: { enabledModules: ["survey-records", "reminders"] } }, isCoreLaunch: () => true });
   vm.runInContext(`${allowed}\n${nav}`, context);
   for (const user of [{ role: "MANAGER", positionCode: "RND_MANAGER" }, { role: "MANAGER", positionCode: "GENERAL_MANAGER" }, { role: "VP" }]) {
     context.state.user = user;
@@ -261,7 +260,7 @@ test("首发页面使用运行时能力控制入口且没有自助注册文案",
     assert.equal(context.pageAllowed("settings"), false);
     assert.equal(context.pageAllowed("survey-records"), user.role !== "VP");
     assert.deepEqual(Array.from(context.navItems(), item => item[0]), user.role === "VP"
-      ? ["customers", "quotes", "contracts", "templates"] : ["customers", "survey-records", "quotes", "contracts", "templates"]);
+      ? ["customers", "reminders", "quotes", "contracts", "templates"] : ["customers", "survey-records", "reminders", "quotes", "contracts", "templates"]);
   }
   context.state.user = { role: "PRESALES" };
   context.isCoreLaunch = () => false;

@@ -68,7 +68,7 @@ export function listSurveyApprovalRecords(db, actor, filters) {
     return [{
       id: review.recordId, customer, project, surveyedOn, conclusion: conclusion.length > 120 ? `${conclusion.slice(0, 120)}…` : conclusion,
       submittedBy: review.submittedBy, createdAt: review.submittedAt, attachmentCount: countAttachments.get(SNAPSHOT_KIND, review.id).total,
-      pendingReviewId: review.id, reviewStatus: "PENDING", canReview: true, canEdit: false, reviewOnly: true
+      pendingReviewId: review.id, reviewSubmittedAt: review.submittedAt, reviewStatus: "PENDING", canReview: true, canEdit: false, reviewOnly: true
     }];
   });
   if (!assigned.length) return records;

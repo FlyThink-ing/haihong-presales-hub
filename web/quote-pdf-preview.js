@@ -11,6 +11,11 @@ function initializePdfZoom(host, container, status, state) {
   if (!dialog) return;
   const viewport = host.ownerDocument.createElement("div");
   viewport.className = "quote-pdf-viewport";
+  if (host.dataset.quoteOriginal !== undefined) {
+    viewport.tabIndex = 0;
+    viewport.setAttribute("role", "region");
+    viewport.setAttribute("aria-label", `连续滚动查看报价原件：${host.dataset.quotePdfPreviewLabel || "PDF"}`);
+  }
   container.before(viewport);
   viewport.append(container);
   const controls = host.ownerDocument.createElement("div");
@@ -152,7 +157,7 @@ export function initializeInlinePdfViewers(root, { loadLibrary = loadPdfLibrary 
       if (state.stopped) return;
       const batched = host.dataset.pdfBatched === "true";
       if (!Number.isInteger(state.document.numPages) || state.document.numPages < 1 || (state.document.numPages > 100 && !batched)) throw new Error("PDF page limit");
-      status.textContent = `共 ${state.document.numPages} 页`;
+      status.textContent = `共 ${state.document.numPages} 页${host.dataset.quoteOriginal !== undefined ? " · 上下滚动查看" : ""}`;
       const lookup = new Map();
       if (typeof IntersectionObserver === "function") {
         state.observer = new IntersectionObserver(entries => {

@@ -255,7 +255,7 @@ test("设置请求离页、换账号或进入强制改密后不回写备份状�
     let finish;
     const state = { user: { id: "virtual-admin", role: "ADMIN", mustChangePassword: false }, page: "settings" };
     const content = { innerHTML: "unchanged", isConnected: true };
-    const context = vm.createContext({ state, content, pageHead: () => "settings", dictionarySettingsSection: () => "dictionaries", surveyTemplateSettingsSection: () => "survey-templates", roleLabels: {},
+    const context = vm.createContext({ state, content, customerPageHeading: () => "settings", dictionarySettingsSection: () => "dictionaries", surveyTemplateSettingsSection: () => "survey-templates", roleLabels: {},
       backupStatusSection: value => value ? "backup-ready" : "backup-uncertain",
       api: url => url.includes("backup-status") ? new Promise((resolve, reject) => { finish = () => action === "unavailable" ? reject(new Error("private")) : resolve({}); }) : Promise.resolve({ items: [] })
     });
