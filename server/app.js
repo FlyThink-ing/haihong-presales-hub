@@ -1,3 +1,4 @@
+import { getExternalLinks, replaceExternalLinks } from "./external-link-service.js";
 import express from "express";
 import multer from "multer";
 import { timingSafeEqual } from "node:crypto";
@@ -256,6 +257,8 @@ export function createApp({ db, config, logger = console }) {
     app.use("/api/customers/:id/map-point", moduleDisabled("客户地图"));
   }
 
+  app.get("/api/external-links", (_req, res) => res.set("Cache-Control", "private, no-store").json(getExternalLinks(db)));
+  app.put("/api/admin/external-links", (req, res) => res.set("Cache-Control", "private, no-store").json(replaceExternalLinks(db, req.user, req.body)));
   app.get("/api/auth/session", (req, res) => res.json({ user: req.user, csrfToken: req.session.csrfToken, expiresAt: req.session.expiresAt }));
   app.patch("/api/auth/profile", (req, res) => res.json({ user: updateOwnProfile(db, req.user, req.body) }));
   app.get("/api/admin/mail-status", (req, res) => {

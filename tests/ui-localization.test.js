@@ -112,14 +112,14 @@ test("报价编辑沿用参考页格式并使用系统内确认弹窗", () => {
   assert.match(source, /function confirmInApp/);
   assert.doesNotMatch(source, /window\.confirm/);
   assert.match(source, /\/assets\/quote-logo\.png/);
-  assert.match(source, /quote-reference-layout/);
+  assert.match(source, /id="quote-editor" class="quote-editor-shell"/);
   assert.match(source, /客　　户：/);
   assert.match(source, /报价单位：/);
   assert.match(source, /项目\/型号/);
   assert.match(source, /项目费用明细/);
   assert.match(source, /审批记录/);
-  assert.match(source, /审核人/);
-  assert.match(source, /审核时间/);
+  assert.match(source, /处理人/);
+  assert.match(source, /<th>时间<[/]th>/);
   assert.match(source, /备注/);
   assert.doesNotMatch(source, /quote-approval-timeline|quote-approval-step/);
   const editorStart = source.indexOf("async function openQuoteEditor(");
@@ -157,10 +157,10 @@ test("报价编辑沿用参考页格式并使用系统内确认弹窗", () => {
   const decisionEnd = source.indexOf("function reminderCenterRow", decisionStart);
   const decision = decisionStart >= 0 && decisionEnd > decisionStart ? source.slice(decisionStart, decisionEnd) : "";
   assert.ok(decision, "报价审批函数必须存在");
-  assert.match(decision, /quotePaperContent\(quote\)/);
+  assert.match(decision, /quotePaperContent\(quote, \{ matchContract: true \}\)/);
   assert.match(decision, /quoteApprovalTimeline\(quote\)/);
   assert.match(decision, /attachmentBlock/);
-  assert.match(decision, /dialogClass: "quote-editor-dialog quote-approval-dialog"/);
+  assert.match(decision, /dialogClass: "quote-editor-dialog quote-approval-dialog document-reading-dialog"/);
   assert.doesNotMatch(decision, /quoteItemsTable\(quote\)/);
   const submitStart = source.indexOf("async function openQuoteSubmitDialog(");
   const submitEnd = source.indexOf("document.addEventListener", submitStart);
@@ -194,7 +194,7 @@ test("页面主操作和弹窗操作保持可见", () => {
 
 test("报价附件在报价单下方内嵌展示并区分审批快照", () => {
   const { source } = loadLabels();
-  const functions = ["escapeHtml", "attachmentItemsFor", "quoteInlineAttachments"].map(name => {
+  const functions = ["escapeHtml", "attachmentItemsFor", "recordFilePreview", "recordPdfPreview", "quoteInlineAttachments", "uploadedContractPreview"].map(name => {
     const found = source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
     assert.ok(found);
     return found[0];
@@ -214,6 +214,13 @@ test("报价附件在报价单下方内嵌展示并区分审批快照", () => {
   assert.match(html, /data-quote-pdf-preview/);
   assert.match(html, /\/api\/attachments\/pdf-id\/preview/);
   assert.doesNotMatch(html, /<iframe|在新窗口查看/);
+  assert.match(html, /quote-original-view/);
+  const detail = vm.runInContext('quoteInlineAttachments(data, "quote-id", "报价单", { matchContract: true })', context);
+  assert.match(detail, /record-file-preview quote-file-view/);
+  assert.match(detail, /data-quote-original/);
+  assert.doesNotMatch(detail, /quote-original-view/);
+  const contract = vm.runInContext('uploadedContractPreview({ id: "contract-id", file: { mimeType: "application/pdf" } })', context);
+  assert.match(contract, /class="quote-pdf-preview" data-quote-pdf-preview/);
 });
 
 test("报价提示保留客户及必填项问题，转义文件内容，不显示价格校验结果", () => {
@@ -257,7 +264,7 @@ test("审批通过默认备注可修改，退回必须填写原因且切换时�
       if (init?.method === "POST") { requests.push(JSON.parse(init.body)); return {}; }
       return route.endsWith("/document-review") ? { review: { amountVerification: "UNRECOGNIZED" } } : { id: "quote", sourceKind: "UPLOADED", quoteNumber: "Q-TEST", versionLabel: "V2.0" };
     },
-    openDialog: (_title, html, config) => { dialog = { html, config }; }, quotePaperContent: () => "PDF预览", quoteHandoffSection: () => "",
+    openDialog: (_title, html, config) => { dialog = { html, config }; }, quotePaperContent: () => "PDF预览", quoteHandoffSection: () => "", quoteProjectPanel: () => "",
     quoteApprovalTimeline: () => "审批记录", attachmentBlock: () => "不应显示的附件区域", quotePreviewOptions: () => ({ maximizable: true }), encodeURIComponent, escapeHtml: String,
     document: { querySelector: () => panel }, closeDialog() {}, showToast() {}, refreshQuoteContext: async () => {}
   });
@@ -334,7 +341,8 @@ test("审批记录关联各版本报价，且不为无权限版本显示查看�
   assert.equal(vm.runInContext("quotePaperContent(quote)", context), "PDF原件");
   assert.match(html, /data-quote-view="old"/);
   assert.match(html, /data-quote-view="without-approval"/);
-  assert.match(html, /尚无审批/);
+  assert.doesNotMatch(html, /尚无审批/);
+  assert.match(html, /其他历史报价文件/);
   assert.doesNotMatch(html, /data-quote-view="restricted"|历史报价与文件/);
 });
 
@@ -379,7 +387,7 @@ test("审批备注悬停显示全文并限制在视口内，历史报价按钮�
   assert.doesNotMatch(html, /<script>/);
   assert.match(css, /\.quote-approval-records \{[^}]*table-layout: fixed/);
   assert.match(css, /\.quote-record-comment \{[^}]*text-overflow: ellipsis; white-space: nowrap/);
-  assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.quote-approval-records td::before \{ content: attr\(data-label\)/);
+  assert.match(css, /@container approval-records \(width < 1000px\)[\s\S]*\.quote-approval-records td::before \{[^}]*content: attr\(data-label\)/);
   hovered({ pointerType: "mouse", target: trigger });
   assert.equal(appended, tooltip);
   assert.equal(tooltip.textContent, comment);
@@ -488,7 +496,7 @@ test("合同和调研评审复用审批记录表格，并可查看对应版本",
     approvalStageLabels: { MANAGER: "研发部经理" }, approvalDecisionLabels: { REJECTED: "退回" }, surveyReviewLabels: { CONDITIONAL: "有条件可行" },
     formatTime: value => value, displayEnum: (value, labels, fallback) => labels[value] || fallback
   });
-  vm.runInContext([approvalRenderers(source), ...["escapeHtml", "uploadedContractStatusLabel", "uploadedContractTimeline", "surveyReviewTone", "surveyReviewHistory"].map(extract)].join("\n"), context);
+  vm.runInContext([approvalRenderers(source), ...["escapeHtml", "uploadedContractStatusLabel", "uploadedContractTimeline", "surveyReviewTone", "surveyReviewEventRows", "surveyReviewHistory"].map(extract)].join("\n"), context);
   const example = { stage: "MANAGER", decision: "REJECTED", approver: { displayName: "虚构研发经理" }, createdAt: "虚构审核时间", comment: "补充接口信息" };
   context.contract = { id: "current", revision: 3, versionLabel: "V3.0", status: "PENDING", submittedAt: "虚构新版本发起时间",
     submittedBy: { displayName: "虚构提交人" }, history: [{ id: "old", revision: 1, approvals: [example] }, { id: "unreviewed", revision: 2, approvals: [] }] };
@@ -502,13 +510,14 @@ test("合同和调研评审复用审批记录表格，并可查看对应版本",
     assert.match(panel, /class="quote-approval-records"/);
     assert.match(panel, /虚构研发经理[\s\S]*补充接口信息/);
   }
-  assert.match(contract, /class="notice danger contract-return-reason"[\s\S]*V1\.0 退回原因[\s\S]*补充接口信息/);
-  assert.match(contract, /发起时间：<span data-contract-submitted-at>虚构新版本发起时间/);
+  assert.match(contract, /quote-record-return[\s\S]*V1\.0[\s\S]*补充接口信息[\s\S]*quote-record-submission[\s\S]*重新提交/);
+  assert.match(contract, /虚构提交人[\s\S]*<td data-label="时间">虚构新版本发起时间/);
+  assert.doesNotMatch(contract, /<th>发起人|<th>发起时间/);
   assert.doesNotMatch(contract, /尚无审批/);
   assert.match(contract, /class="contract-unreviewed-archive"[\s\S]*data-uploaded-contract-view="unreviewed"/);
   assert.match(contract, /data-uploaded-contract-view="old"/);
   assert.doesNotMatch(contract, /data-uploaded-contract-view="current"/);
-  assert.match(survey, /有条件可行[\s\S]*data-survey-review-open="review"/);
+  assert.match(survey, /提交审批[\s\S]*data-survey-review-open="review"[\s\S]*有条件可行/);
   assert.match(vm.runInContext("surveyReviewHistory(record, [])", context), /调研尚未发起技术评审/);
 });
 

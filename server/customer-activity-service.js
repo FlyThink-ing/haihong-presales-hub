@@ -3,7 +3,7 @@ import { audit } from "./audit.js";
 import { nowIso } from "./database.js";
 import { AppError, assert, PROJECT_STAGES, ROLES } from "./domain.js";
 import { updateCustomer } from "./customer-service.js";
-import { canReadCustomer, customerReadScope, requireCustomerAccess } from "./permissions.js";
+import { canReadAllCustomersAndQuotes, canReadCustomer, customerReadScope, requireCustomerAccess } from "./permissions.js";
 import { createReminder } from "./reminder-service.js";
 import { validCalendarDay } from "./historical-followup-parser.js";
 
@@ -172,7 +172,7 @@ export function listFollowups(db, actor, customerId, { basic = false } = {}) {
 }
 
 export function summarizeFollowups(db, actor, query) {
-  assert([ROLES.ADMIN, ROLES.MANAGER, ROLES.PRESALES].includes(actor.role), 403, "FOLLOWUP_SUMMARY_FORBIDDEN", "当前账号无权查看跟进汇总");
+  assert([ROLES.ADMIN, ROLES.MANAGER, ROLES.VP, ROLES.PRESALES].includes(actor.role), 403, "FOLLOWUP_SUMMARY_FORBIDDEN", "当前账号无权查看跟进汇总");
   const { from, to, customer = "", method = "", keyword = "", page: pageValue = "1" } = query;
   assert(validCalendarDay(from) && validCalendarDay(to), 400, "FOLLOWUP_FILTER_DATE_INVALID", "请填写有效的开始和结束日期");
   assert(from <= to, 400, "FOLLOWUP_FILTER_RANGE_INVALID", "开始日期不能晚于结束日期");
@@ -181,7 +181,8 @@ export function summarizeFollowups(db, actor, query) {
   const requestedPage = typeof pageValue === "string" && /^\d+$/.test(pageValue) ? Number(pageValue) : NaN;
   assert(Number.isSafeInteger(requestedPage) && requestedPage > 0, 400, "FOLLOWUP_PAGE_INVALID", "页码无效");
 
-  const scope = customerReadScope(actor);
+  // This read-only report has company scope for approvers; dossier and edit access remain unchanged.
+  const scope = canReadAllCustomersAndQuotes(actor) ? { condition: "1 = 1", params: {} } : customerReadScope(actor);
   const conditions = [scope.condition, "customers.deleted_at IS NULL", `${FOLLOWUP_DATE} BETWEEN @from AND @to`];
   const params = { ...scope.params, from, to };
   if (customer.trim()) {

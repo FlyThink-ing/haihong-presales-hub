@@ -16,7 +16,7 @@ function load(names, values = {}) {
 }
 
 test("预览下载使用实际附件版本，多文件统一列出，文件名和地址安全转义", () => {
-  const context = load(["fileDownloadActions", "attachmentItemsFor", "quotePreviewOptions", "quoteInlineAttachments"]);
+  const context = load(["fileDownloadActions", "attachmentItemsFor", "quotePreviewOptions", "recordFilePreview", "recordPdfPreview", "quoteInlineAttachments"]);
   context.quote = { id: "q", attachments: { mode: "CURRENT", items: [
     { id: "a", targetType: "QUOTE_VERSION", targetId: "q", currentVersion: { id: "v 1", originalName: '报价<一>.pdf', mimeType: "application/pdf" } },
     { id: "b", targetType: "QUOTE_VERSION", targetId: "q", currentVersion: { id: "v2", originalName: "源文件.docx" } },
@@ -61,14 +61,15 @@ test("调研和通用附件预览的下载与放大相邻，历史版本和审�
 });
 
 test("报价查看、送审及审批共用预览工具栏，合同工具栏下载对应的版本原件", async () => {
-  const quote = { id: "q", sourceKind: "UPLOADED", status: "APPROVED", attachments: { mode: "SNAPSHOT", items: [{ id: "frozen", targetType: "QUOTE_VERSION", targetId: "q", originalName: "报价.pdf" }] } };
+  const quote = { id: "q", sourceKind: "UPLOADED", status: "APPROVED", submittedAt: "2026-12-14T00:00:00Z", project: { name: "原项目" }, displayProject: { name: "新项目" }, attachments: { mode: "SNAPSHOT", items: [{ id: "frozen", targetType: "QUOTE_VERSION", targetId: "q", originalName: "报价.pdf" }] } };
   let dialog;
-  const context = load(["fileDownloadActions", "attachmentItemsFor", "quotePreviewOptions", "openQuoteView"], {
+  const context = load(["fileDownloadActions", "attachmentItemsFor", "quotePreviewOptions", "quoteProjectPanel", "openQuoteView"], {
     api: async route => route.endsWith("/document-review") ? { review: null } : quote,
     state: { user: { role: "ADMIN" } }, openDialog: (title, body, options) => { dialog = { body, options }; },
     quotePaperContent: () => "原件", quoteBindingPanel: () => "", quoteHandoffSection: () => "", quoteReturnUsageHelp, quoteApprovalTimeline: () => ""
   });
   await vm.runInContext('openQuoteView("q")', context);
+  assert.match(dialog.body, /<strong>新项目<\/strong><small>送审时项目名称：原项目<\/small>/);
   assert.equal(dialog.options.maximizable, true);
   assert.match(dialog.options.headerActions, /\/api\/attachment-snapshots\/frozen\/download/);
   for (const name of ["openUploadedQuoteSubmitDialog", "openQuoteSubmitDialog", "openQuoteDecisionDialog"]) {

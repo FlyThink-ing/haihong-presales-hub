@@ -958,3 +958,10 @@ CREATE TABLE IF NOT EXISTS approval_mail_outbox (
   sent_at TEXT
 );
 CREATE INDEX IF NOT EXISTS approval_mail_due_idx ON approval_mail_outbox(status, next_attempt_at);
+
+-- External shortcuts are opt-in; an absent row means no links are published.
+CREATE TABLE IF NOT EXISTS external_link_settings (
+  singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+  links_json TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0)
+);

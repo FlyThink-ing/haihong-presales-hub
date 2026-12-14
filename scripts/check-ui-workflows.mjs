@@ -90,6 +90,17 @@ const invoke = (name, ...args) => evaluate(`__ui.functions[${JSON.stringify(name
 const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
 const set = (selector, value) => evaluate(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); if (!field) throw new Error('缺少字段: ' + ${JSON.stringify(selector)}); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input', { bubbles: true })); field.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 const textOf = selector => evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent || ''`);
+async function approvalTimelineStages() {
+  const result = await evaluate(`(() => {
+    const table = document.querySelector(".dialog .quote-approval-records:has(.quote-record-submission)");
+    return {
+      columns: [...table.querySelectorAll("th")].map(th => th.textContent),
+      stages: [...table.querySelectorAll('tbody td[data-label="处理环节"]')].map(td => td.textContent)
+    };
+  })()`);
+  assert.deepEqual(result.columns, ["版本", "处理环节", "处理人", "结果", "时间", "备注", "操作"]);
+  return result.stages;
+}
 async function assertPlainSubmissionTime(selector = 'td[data-label="发起时间"]') {
   assert.match(await textOf(selector), /\d/);
   assert.equal(await evaluate(`(() => {
@@ -176,6 +187,44 @@ async function auditPageLayout() {
     await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   }
   assert.deepEqual(issues, [], issues.join("；"));
+}
+
+async function auditRecordDetailLayout(firstSelector, secondSelector, { adjustment = false } = {}) {
+  try {
+    for (const width of [1440, 1024, 768, 390, 320]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      const findings = await evaluate(`(() => {
+        const dialog = document.querySelector(".dialog");
+        const body = dialog.querySelector(".dialog-body");
+        const first = dialog.querySelector(${JSON.stringify(firstSelector)})?.getBoundingClientRect();
+        const second = dialog.querySelector(${JSON.stringify(secondSelector)})?.getBoundingClientRect();
+        const issues = [];
+        if (!first?.width || !second?.width || second.top < first.bottom + 8 || second.width < body.clientWidth * 0.8) issues.push("资料和记录没有分上下满宽排列");
+        if (body.scrollWidth > body.clientWidth + 1) issues.push("详情横向溢出");
+        for (const wrapper of dialog.querySelectorAll(".approval-records-wrap")) {
+          if (wrapper.scrollWidth > wrapper.clientWidth + 1) issues.push("记录字段被挤出");
+          for (const cell of wrapper.querySelectorAll("th, td")) {
+            const box = cell.getBoundingClientRect();
+            if (!box.height) continue;
+            if (cell.scrollWidth > cell.clientWidth + 1) issues.push("单元格内容越界：" + (cell.dataset.label || cell.textContent));
+          }
+          if (wrapper.clientWidth < 1000 && getComputedStyle(wrapper.querySelector("tbody tr")).display !== "grid") issues.push("窄窗口未切换为记录卡片");
+        }
+        if (${adjustment}) {
+          const row = dialog.querySelector(".quote-record-adjustment");
+          const comment = row?.querySelector(".quote-record-comment");
+          const amount = row?.querySelector(".quote-record-amount-change");
+          const previous = row?.previousElementSibling;
+          if (!comment || !amount || !previous || getComputedStyle(comment).whiteSpace !== "nowrap"
+                || comment.clientHeight > 30 || row.getBoundingClientRect().height > previous.getBoundingClientRect().height + 64) issues.push("长调价原因撑高记录");
+        }
+        return [...new Set(issues)];
+      })()`);
+      assert.deepEqual(findings, [], width + "px：" + findings.join("；"));
+    }
+  } finally {
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  }
 }
 
 async function navigation(base, actor, session, profile, dataset) {
@@ -542,6 +591,58 @@ try {
       await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     }
 }, { type: "workflow" });
+  await check("CORE/客户列表优先显示需求，区域和负责人留足宽度", async () => {
+    await invoke("go", "customers");
+    await wait("document.querySelector('#customer-directory tbody tr .customer-need-preview')", "客户列表");
+    try {
+      for (const width of [1440, 1024, 768, 390, 320]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        const issues = await evaluate(`(() => {
+          const row = document.querySelector("#customer-directory tbody tr");
+          const need = row.querySelector(".customer-need-preview");
+          const region = row.querySelector(".customer-region-cell");
+          const owner = row.querySelector(".customer-owner-cell");
+          const name = row.querySelector(".customer-name-link strong");
+          const project = row.querySelector(".customer-project-summary");
+          const projectHeader = row.closest("table").querySelector(".customer-project-column-heading");
+          const original = [need.textContent, region.innerHTML, owner.textContent, name.textContent, project.textContent];
+          const failures = [];
+          try {
+            need.textContent = "虚构客户需求很长但不能挤压相邻列。".repeat(30);
+            name.textContent = "虚构海弘售前客户名称用于验证自然换行有限公司";
+            project.textContent = "在跟进 1 项 · 已签约 0 项";
+            const textLines = el => { const range = document.createRange(); range.selectNodeContents(el); return [...range.getClientRects()].filter(box => box.width && box.height).length; };
+            if (name.closest("td").clientWidth < 165 || textLines(projectHeader) !== 1 || textLines(project) !== 1) failures.push("名称或项目概况没有达到示意图的可读宽度");
+            if (need.clientWidth <= name.closest("td").clientWidth || (innerWidth === 1440 && need.clientWidth < 240)) failures.push("需求列没有优先使用可用宽度");
+            if (name.getClientRects().length < 2) failures.push("长客户名称没有换行");
+            for (const [province, city] of [["重庆市", "重庆市"], ["江苏省", "镇江市"]]) {
+              region.replaceChildren(Object.assign(document.createElement("span"), { textContent: province }),
+                Object.assign(document.createElement("small"), { textContent: city }));
+              owner.textContent = "虚构员工甲";
+              const oneLine = node => {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const rects = [...range.getClientRects()].filter(box => box.width && box.height);
+                return rects.length === 1 && rects[0].width <= node.clientWidth + 1;
+              };
+              if (region.querySelector("span").getClientRects().length !== 1 || !oneLine(region.querySelector("small")) || !oneLine(owner)) failures.push(province + " 区域或负责人被拆成多行");
+            }
+            if (need.scrollHeight > need.clientHeight + 1 || need.clientHeight <= 2 * parseFloat(getComputedStyle(need).lineHeight) + 1) failures.push("长需求未完整换行");
+          } finally {
+            need.textContent = original[0];
+            region.innerHTML = original[1];
+            owner.textContent = original[2];
+            name.textContent = original[3];
+            project.textContent = original[4];
+          }
+          return failures;
+        })()`);
+        assert.deepEqual(issues, [], width + "px：" + issues.join("；"));
+      }
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  }, { type: "workflow" });
   await check("CORE/跟进汇总筛选", async () => {
     await invoke('go', 'customers'); await click('[data-customer-management-tab="followups"]'); await wait("Boolean(document.querySelector('#followup-summary-results'))");
     try {
@@ -552,6 +653,158 @@ try {
     } finally { await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false }); }
     await assertHealthy();
   }, { type: 'navigation', page: 'followup-summary' });
+  await check("CORE/跟进汇总：售前隔离，三位审批人可看全团队", async () => {
+    const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const second = addCustomerAndProject(f.db, f.salesB, "跟进汇总乙");
+    createFollowup(f.db, f.salesA, customer.id, { method: "ONLINE", occurredAt: day, content: "汇总隔离样例：仅甲\n" + "实际业务沟通信息可以完整换行展示。".repeat(30) + "测试全文末尾" }, { basic: true });
+    createFollowup(f.db, f.salesB, second.customer.id, { method: "ONSITE", occurredAt: day, content: "汇总隔离样例：仅乙" }, { basic: true });
+    try {
+      for (const [actor, session, alpha, beta] of [
+        [f.salesA, ownerSession, true, false], [f.salesB, sessionFor(f.salesB), false, true],
+        [f.manager, managerSession, true, true], [f.generalManager, gmSession, true, true], [f.vp, vpSession, true, true]
+      ]) {
+        await login(core, actor, session);
+        await invoke("go", "customers");
+        await wait("document.querySelector('[data-customer-management-tab=followups]')", "跟进汇总入口");
+        await click("[data-customer-management-tab=followups]");
+        await wait("document.querySelector('#followup-summary-results .followup-result-card')", "跟进汇总加载");
+        const labels = ["沟通日期", "客户", "沟通方式", "沟通要点", "登记人"];
+        assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll(".followup-summary-table thead th"), th => th.textContent)`), labels);
+        assert.deepEqual(await evaluate(`Array.from(document.querySelector(".followup-summary-table tbody tr").cells, td => td.dataset.label)`), labels);
+        const result = await textOf("#followup-summary-results");
+        assert.equal(result.includes("汇总隔离样例：仅甲"), alpha, actor.role + " 甲的记录");
+        assert.equal(result.includes("汇总隔离样例：仅乙"), beta, actor.role + " 乙的记录");
+        if (alpha) assert.equal(await evaluate(`(() => {
+          const item = [...document.querySelectorAll(".followup-summary-table .customer-followup-content")].find(el => el.textContent.endsWith("测试全文末尾"));
+          return !!item && item.scrollHeight <= item.clientHeight + 1 && item.clientHeight > parseFloat(getComputedStyle(item).lineHeight) * 2;
+        })()`), true, "长沟通要点显示全文");
+      }
+    } finally {
+      await login(core, f.salesA, ownerSession);
+    }
+  }, { type: "workflow" });
+  await check("CORE/查看报价与查看合同原件预览一致", async () => {
+    try {
+      for (const width of [1440, 390]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        const sizes = [];
+        for (const [action, id, expectedName] of [
+          ["openQuoteView", uploadedApproved.id, "虚构已批准报价.pdf"],
+          ["openUploadedContractView", contract.id, "虚构合同.pdf"]
+        ]) {
+          await openForm(action, id);
+          const shell = ".dialog .record-file-preview";
+          await wait(`document.querySelector("${shell} .quote-pdf-page canvas")`, "原件预览渲染");
+          assert.equal(await textOf(`${shell} .card-head strong`), expectedName);
+          const measured = await evaluate(`(() => {
+            const shell = document.querySelector(".dialog .record-file-preview");
+            const viewport = shell.querySelector(".quote-pdf-viewport");
+            const header = shell.querySelector(".card-head").getBoundingClientRect();
+            const page = viewport.querySelector(".quote-pdf-page").getBoundingClientRect();
+            const body = shell.closest(".dialog-body");
+            return { maxHeight: getComputedStyle(viewport).maxHeight, width: Math.round(page.width), height: Math.round(page.height),
+              header: Math.round(header.height), bodyWidth: body.clientWidth, innerScrollbar: viewport.scrollHeight > viewport.clientHeight + 1 };
+          })()`);
+          assert.equal(measured.maxHeight, "none", width + "px 正常浏览无独立矮滚动框");
+          assert.equal(measured.innerScrollbar, false);
+          assert.ok(measured.width > measured.bodyWidth * 0.8, "原件使用内容区大部分宽度");
+          await click(`${shell} [aria-label="缩小 PDF"]`);
+          assert.equal(await textOf(`${shell} [aria-label="重置 PDF 缩放"]`), "90%");
+          sizes.push(measured);
+          await invoke("closeAllDialogs");
+        }
+        assert.deepEqual(sizes[0], sizes[1], width + "px 同一份文件在报价和合同显示尺寸一致");
+      }
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  }, { type: "workflow" });
+  await check("CORE/报价和合同滚轮不传到背景页面", async () => {
+    await evaluate(`(() => {
+      const spacer = Object.assign(document.createElement("div"), { id: "test-scroll-spacer" });
+      spacer.style.height = "1600px";
+      document.body.append(spacer);
+      window.scrollTo(0, 250);
+    })()`);
+    const originalY = await evaluate("window.scrollY");
+    assert.ok(originalY > 100, "背景页面必须有可滚动空间");
+    try {
+      for (const [action, id] of [["openQuoteView", uploadedApproved.id], ["openUploadedContractView", contract.id]]) {
+        await openForm(action, id);
+        await wait("document.querySelector('.record-file-preview canvas')", "PDF 原件");
+        const point = await evaluate(`(() => {
+          const b = document.querySelector(".document-reading-dialog .dialog-body");
+          const box = b.getBoundingClientRect();
+          return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+        })()`);
+        const wheel = deltaY => cdp("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY });
+        await wheel(420);
+        await wait("document.querySelector('.document-reading-dialog .dialog-body').scrollTop > 100", "滚轮在窗口内移动");
+        for (const direction of [-1, 1]) {
+          await evaluate(`document.querySelector('.document-reading-dialog .dialog-body').scrollTop = ${direction > 0 ? "100000" : "0"}`);
+          await wheel(direction * 900);
+          await pause(120);
+          assert.equal(await evaluate("window.scrollY"), originalY, "读文窗口到达边缘后，背景保持原位");
+        }
+        assert.equal(await evaluate("getComputedStyle(document.documentElement).overflowY"), "hidden");
+        await invoke("closeAllDialogs");
+        assert.equal(await evaluate("window.scrollY"), originalY, "关闭后不跳动背景滚动位置");
+        assert.notEqual(await evaluate("getComputedStyle(document.documentElement).overflowY"), "hidden");
+      }
+    } finally {
+      await invoke("closeAllDialogs");
+      await evaluate("document.querySelector('#test-scroll-spacer')?.remove(); window.scrollTo(0, 0)");
+    }
+  }, { type: "workflow" });
+  await check("CORE/长 Word 合同只使用窗口滚动", async () => {
+    const contents = Array.from({ length: 90 }, (_, i) => new Paragraph("虚构合同预览第 " + (i + 1) + " 段，用于检查长文件滚动。"));
+    const docx = await Packer.toBuffer(new Document({ sections: [{ children: contents }] }));
+    const demo = addCustomerAndProject(f.db, f.salesA, "长合同预览");
+    const wordContract = await uploadContractVersion(f.db, config, f.salesA, { customerId: demo.customer.id, projectId: demo.project.id },
+      { originalname: "虚构长合同.docx", mimetype: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: docx });
+    try {
+      for (const width of [1440, 390]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await openForm("openUploadedContractView", wordContract.id);
+        await wait(`(() => {
+          const frame = document.querySelector(".contract-original-view iframe");
+          return frame?.clientHeight > 1600 && frame.contentDocument?.documentElement.scrollHeight <= frame.clientHeight + 2;
+        })()`, "长 Word 预览已展开，内部不滚动");
+        await invoke("closeAllDialogs");
+      }
+    } finally {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  }, { type: "workflow" });
+  await check("CORE/项目改名后报价用新名称，仍可查看原送审名称", async () => {
+    const demo = addCustomerAndProject(f.db, f.salesA, "报价项目更名");
+    const version = createQuote(f.db, f.salesA, sampleQuoteInput(demo.customer.id, demo.project.id, "RENAME"));
+    submitDemoQuote(f.db, f.salesA, version.id, {}, config);
+    for (const actor of [f.manager, f.generalManager, f.vp]) decideQuote(f.db, actor, version.id, { decision: "APPROVED", comment: "虚构审批" });
+    await invoke("go", "customers");
+    await invoke("showCustomerDetailPage", demo.customer.id, "projects");
+    await click(`[data-project-edit="${demo.project.id}"]`);
+    await wait("document.querySelector('#project-name')", "编辑项目机会");
+    const renamed = "虚构报价项目改名后";
+    await set("#project-name", renamed);
+    await submit(true);
+    await click('#customer-detail-page [data-customer-tab="quotes"]');
+    const archive = `#customer-detail-page tr:has([data-quote-view="${version.id}"])`;
+    assert.equal(await textOf(`${archive} [data-label="所属项目"]`), renamed);
+    await invoke("go", "quotes");
+    try {
+      await set("#quote-search", renamed);
+      await click('[data-action="apply-quote-filters"]');
+      await wait(`document.querySelector('[data-quote-view="${version.id}"]')`, "按新项目名找到报价");
+      await click(`[data-quote-view="${version.id}"]`);
+      await wait("document.querySelector('.dialog .quote-view-meta strong')", "报价项目详情");
+      assert.equal(await textOf(".dialog .quote-view-meta strong"), renamed);
+      assert.equal(await textOf(".dialog .quote-view-meta small"), "送审时项目名称：" + demo.project.name);
+      await invoke("closeAllDialogs");
+    } finally {
+      await click('[data-action="reset-quote-filters"]');
+    }
+  }, { type: "workflow" });
   await check("CORE/上传报价完整保存", async () => {
     await openForm('openUploadedQuoteEditor', null, customer.id); await set('#uploaded-quote-project', project.id); await set('#uploaded-quote-amount', '100000');
     await set('#uploaded-quote-research-contact', '虚构研发'); await set('#uploaded-quote-research-days', '0'); await set('#uploaded-quote-research-cost', '0');
@@ -559,8 +812,16 @@ try {
   }, { type: 'workflow' });
   await check("CORE/调价必填与完整保存", async () => {
     await openForm('openApprovedQuoteRevisionDialog', uploadedApproved.id); await submit(/调价原因/);
-    await set('#quote-revision-reason', '虚构调价原因'); await set('#quote-adjustment-amount', '90000');
+    const longReason = "虚构调价原因用于多尺寸排版验证。".repeat(60).slice(0, 490);
+    await set('#quote-revision-reason', longReason); await set('#quote-adjustment-amount', '90000');
     await attach('#quote-adjustment-pdf', 'adjustment.pdf', quoteBindingPdfFixture({ customer: customer.fullName, gross: '90,000.00' })); await submit(true);
+    const adjusted = f.db.prepare("SELECT current_version_id AS id FROM quotes WHERE id = ?").get(uploadedApproved.quoteId);
+    await openForm("openQuoteView", adjusted.id);
+    assert.match(await textOf(".quote-record-adjustment .quote-record-amount-change"), /100,000.*90,000/);
+    // Window resize intentionally closes remark popovers, so verify the click before the width sweep.
+    const shownReason = await evaluate('(() => { document.querySelector(".quote-record-adjustment [data-quote-comment]").click(); return document.querySelector("#quote-comment-hint")?.textContent; })()');
+    assert.equal(shownReason, longReason);
+    await auditRecordDetailLayout(".quote-inline-attachments", ".quote-system-panel", { adjustment: true });
   }, { type: 'workflow' });
   await check("CORE/报价选择需求依据送审", async () => {
     await openForm('openQuoteSubmitDialog', uploaded.id); await submit(); await set('#quote-requirement-source', 'QUOTE_DOCUMENT'); await submit(true);
@@ -577,8 +838,9 @@ try {
     await wait(`Boolean(document.querySelector(${JSON.stringify(rowCell)})?.textContent.trim().match(/\\d/))`, "调研列表显示发起时间");
     await assertPlainSubmissionTime(rowCell);
     await openForm("openSurveyRecordDetail", record.id);
-    await assertPlainSubmissionTime('.dialog td[data-label="发起时间"]');
-    assert.equal((await textOf('td[data-label="审核时间"]')).trim(), "—");
+    await assertPlainSubmissionTime('.dialog .quote-record-submission td[data-label="时间"]');
+    assert.deepEqual(await approvalTimelineStages(), ["提交审批"]);
+    await auditRecordDetailLayout(".survey-information-card", ".quote-approval-panel");
   }, { type: 'workflow' });
   const pendingReview = f.db.prepare("SELECT id FROM survey_feasibility_reviews WHERE survey_record_id = ? LIMIT 1").get(record.id);
   await login(core, f.manager, managerSession);
@@ -606,38 +868,27 @@ try {
     await invoke("go", "quotes");
     await assertPlainSubmissionTime(`tr:has([data-quote-view="${uploaded.id}"]) td[data-label="发起时间"]`);
     await openForm('openQuoteDecisionDialog', uploaded.id);
-    await assertPlainSubmissionTime('.dialog td[data-label="发起时间"]');
-    await wait("document.querySelector('.quote-original-view .quote-pdf-page canvas')", "报价 PDF 渲染");
-    assert.match(await textOf('.quote-original-view [data-pdf-status]'), /上下滚动查看/);
-    assert.equal(await evaluate("(() => {const el=document.querySelector('.quote-original-view .quote-pdf-viewport'); el.scrollTop=100; return el.scrollTop>0})()"), true);
+    await assertPlainSubmissionTime('.dialog .quote-record-submission td[data-label="时间"]');
+    assert.deepEqual(await approvalTimelineStages(), ["提交审批"]);
+    await wait("document.querySelector('.quote-file-view .quote-pdf-page canvas')", "报价 PDF 渲染");
+    assert.match(await textOf('.quote-file-view [data-pdf-status]'), /上下滚动查看/);
+    assert.equal(await evaluate("(() => {const body=document.querySelector('.document-reading-dialog .dialog-body'); const file=body.querySelector('.quote-pdf-viewport'); body.scrollTop=140; return body.scrollTop>0 && file.scrollTop===0 && getComputedStyle(file).maxHeight==='none';})()"), true);
     assert.match(await textOf('.quote-approval-summary'), /本次审批/);
+    await auditRecordDetailLayout(".quote-inline-attachments", ".quote-system-panel");
     await click('input[name="quote-decision"][value="REJECTED"]'); await set('#quote-comment', ''); await submit(/原因/); await set('#quote-comment', '虚构退回原因'); await submit(true);
   }, { type: 'workflow' });
   await check("CORE/合同审批退回原因与处理", async () => {
     await invoke("go", "contracts");
     await assertPlainSubmissionTime(`tr:has([data-uploaded-contract-view="${contract.id}"]) td[data-label="发起时间"]`);
     await openForm('openUploadedContractView', contract.id, true);
-    await assertPlainSubmissionTime('.dialog [data-contract-submitted-at]');
-    assert.equal(await evaluate("document.querySelectorAll('.dialog .quote-approval-records tbody tr').length"), 0);
+    await assertPlainSubmissionTime('.dialog .quote-record-submission td[data-label="时间"]');
+    assert.deepEqual(await approvalTimelineStages(), ["提交审批"]);
     await click('input[name="uploaded-contract-decision"][value="REJECTED"]'); await submit(/原因/); await set('#uploaded-contract-comment', '虚构合同退回原因'); await submit(true);
     await openForm('openUploadedContractView', contract.id);
-    assert.equal(await textOf('.contract-return-reason p'), '虚构合同退回原因');
+    assert.equal(await textOf('.dialog .quote-record-return .quote-record-comment'), '虚构合同退回原因');
+    assert.deepEqual(await approvalTimelineStages(), ["提交审批", "研发部经理"]);
     assert.match(await textOf('.quote-approval-records tbody'), /退回/);
-    await cdp("Emulation.setDeviceMetricsOverride", { width: 1024, height: 850, deviceScaleFactor: 1, mobile: false });
-    try {
-      assert.equal(await evaluate(`(() => {
-        const table = document.querySelector(".dialog .quote-approval-records");
-        const [comment, action] = [...table.querySelectorAll("thead th")].slice(-2);
-        const box = comment.getBoundingClientRect();
-        const wrapper = table.closest(".table-wrap");
-        wrapper.scrollLeft = wrapper.scrollWidth;
-        return comment.textContent === "备注" && action.textContent === "操作" && box.width >= 154
-          && comment.getBoundingClientRect().right <= action.getBoundingClientRect().left + 1
-          && wrapper.scrollLeft > 0 && action.getBoundingClientRect().right <= wrapper.getBoundingClientRect().right + 1;
-      })()`), true, "桌面窄窗口备注与操作表头不重叠，横向可滚到操作列");
-    } finally {
-      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-    }
+    await auditRecordDetailLayout(".contract-original-view", ".quote-system-panel");
     await invoke('closeAllDialogs');
   }, { type: 'workflow' });
 
@@ -663,6 +914,35 @@ try {
     const snapshot = JSON.parse(saved.snapshot_json);
     assert.equal(snapshot.project.id, target.id);
     assert.equal(snapshot.surveyReview, null);
+    await openForm("openQuoteView", draft.id);
+    assert.deepEqual(await approvalTimelineStages(), ["提交审批", "研发部经理", "重新提交"]);
+    assert.equal(await textOf(".dialog .quote-record-return .quote-record-comment"), "虚构退回原因");
+  }, { type: "workflow" });
+  await check("CORE/调研和合同退回重提后，提交行按顺序保留", async () => {
+    await login(core, f.manager, managerSession);
+    await openForm("openSurveyReview", pendingReview.id, { deciding: true });
+    await click('input[name="survey-review-result"][value="NOT_FEASIBLE"]');
+    await set("#survey-review-reason", "虚构调研退回原因");
+    await submit(true);
+    await login(core, f.salesA, ownerSession);
+    await evaluate(`(() => {const trigger=document.querySelector('#content'); trigger.dataset.surveyReviewSubmit=${JSON.stringify(record.id)}; return __ui.functions.openSurveyReviewSubmission(trigger);})()`);
+    await set("#survey-review-scope", "虚构第二次评审范围");
+    await submit(true);
+    await openForm("openSurveyRecordDetail", record.id);
+    assert.deepEqual(await approvalTimelineStages(), ["提交审批", "研发部经理", "重新提交"]);
+    assert.equal(await textOf(".dialog .quote-record-return .quote-record-comment"), "虚构调研退回原因");
+    await invoke("closeAllDialogs");
+
+    await openForm("openUploadedContractEditor", null, contract.id);
+    await attach("#uploaded-contract-file", "contract-revised.pdf", pdf);
+    await submit(true);
+    const nextContract = f.db.prepare("SELECT current_version_id AS id FROM uploaded_contracts WHERE id = ?").get(contract.contractId);
+    await openForm("openUploadedContractSubmit", nextContract.id);
+    await set("#contract-approved-quote", approved.id);
+    await submit(true);
+    await openForm("openUploadedContractView", nextContract.id);
+    assert.deepEqual(await approvalTimelineStages(), ["提交审批", "研发部经理", "重新提交"]);
+    assert.equal(await textOf(".dialog .quote-record-return .quote-record-comment"), "虚构合同退回原因");
   }, { type: "workflow" });
   await check("CORE/管理员授权和撤销历史报价开关处理人", async () => {
     const sample = addCustomerAndProject(f.db, f.salesA, "网页历史报价处理人");
@@ -747,6 +1027,33 @@ try {
     await invoke("closeAllDialogs");
     await invoke("go", "reminders");
     assert.equal(await evaluate("!!document.querySelector('[data-reminder-filter=legacy-access]')"), false);
+  }, { type: "workflow" });
+  await check("CORE/管理员配置外部链接，售前从侧栏使用", async () => {
+    await login(core, f.admin, adminSession);
+    await invoke("go", "settings");
+    await click('[data-settings-view="external-links"]');
+    await click('[data-action="edit-external-links"]');
+    await wait("document.querySelector('[data-external-link-row]')", "外部链接配置窗口");
+    await set("[data-external-link-row]:nth-child(1) [data-external-link-label]", "虚构资料入口");
+    await set("[data-external-link-row]:nth-child(1) [data-external-link-url]", "https://example.com/catalog");
+    await set("[data-external-link-row]:nth-child(2) [data-external-link-label]", "虚构工作台");
+    await set("[data-external-link-row]:nth-child(2) [data-external-link-url]", "https://example.org/");
+    await submit(true);
+    await wait("document.querySelectorAll('#external-shortcuts a').length === 2", "管理员侧栏更新");
+    await login(core, f.salesA, ownerSession);
+    await wait("document.querySelectorAll('#external-shortcuts a').length === 2", "售前看见常用链接");
+    const anchors = await evaluate("Array.from(document.querySelectorAll('#external-shortcuts a'), a => [a.href, a.target, a.rel])");
+    assert.deepEqual(anchors, [["https://example.com/catalog", "_blank", "noopener noreferrer"], ["https://example.org/", "_blank", "noopener noreferrer"]]);
+    assert.equal(await evaluate("Boolean(document.querySelector('[data-action=edit-external-links]'))"), false);
+    await login(core, f.admin, adminSession);
+    await invoke("go", "settings");
+    await click('[data-settings-view="external-links"]');
+    await click('[data-action="edit-external-links"]');
+    await wait("document.querySelectorAll('[data-external-link-remove]').length === 2", "重开后保留已保存的地址");
+    await click('[data-external-link-remove]');
+    await click('[data-external-link-remove]');
+    await submit(true);
+    await wait("document.querySelector('#external-shortcuts').hidden", "移除全部后隐藏常用链接");
   }, { type: "workflow" });
   await login(core, f.admin, adminSession); await invoke("go", "settings");
   for (const [label, name, args] of [

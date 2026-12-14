@@ -362,7 +362,16 @@ function attachmentItemsFor(data, targetType, targetId, targetKey = "") {
   return (data?.items || []).filter(item => item.targetType === targetType && item.targetId === targetId && (item.targetKey || "") === targetKey);
 }
 
-function quoteInlineAttachments(data, quoteVersionId, label = "附件") {
+function recordFilePreview(name, content, className = "") {
+  return `<section class="record-file-preview${className ? " " + className : ""}"><div class="card-head"><strong>${escapeHtml(name)}</strong></div>${content}</section>`;
+}
+
+function recordPdfPreview(url, { quoteName, compact = false } = {}) {
+  const original = quoteName === undefined ? "" : ` data-quote-original data-quote-pdf-preview-label="${escapeHtml(quoteName)}"`;
+  return `<div class="quote-pdf-preview${compact ? " quote-original-view" : ""}" data-quote-pdf-preview${original} data-pdf-url="${escapeHtml(url)}"><span class="quote-pdf-status" data-pdf-status>正在加载 PDF…</span><div class="quote-pdf-pages" data-pdf-pages></div></div>`;
+}
+
+function quoteInlineAttachments(data, quoteVersionId, label = "附件", { matchContract = false } = {}) {
   const items = attachmentItemsFor(data, "QUOTE_VERSION", quoteVersionId);
   const cards = items.map((item, index) => {
     const current = data?.mode === "SNAPSHOT" ? item : item.currentVersion;
@@ -370,9 +379,15 @@ function quoteInlineAttachments(data, quoteVersionId, label = "附件") {
     const route = data?.mode === "SNAPSHOT" ? "attachment-snapshots" : "attachments";
     const name = current?.originalName || "附件";
     const version = route === "attachments" && current?.id ? `?versionId=${encodeURIComponent(current.id)}` : "";
-    if (current?.mimeType === "application/pdf") return `<article class="quote-inline-attachment"><h3>${escapeHtml(label)} ${index + 1}：${escapeHtml(name)}</h3><div class="quote-pdf-preview quote-original-view" data-quote-pdf-preview data-quote-original data-quote-pdf-preview-label="${escapeHtml(name)}" data-pdf-url="/api/${route}/${encodeURIComponent(id)}/preview${version}"><span class="quote-pdf-status" data-pdf-status>正在加载 PDF…</span><div class="quote-pdf-pages" data-pdf-pages></div></div></article>`;
+    const url = `/api/${route}/${encodeURIComponent(id)}/preview${version}`;
+    const card = content => matchContract ? recordFilePreview(name, content, "quote-file-view")
+      : `<article class="quote-inline-attachment"><h3>${escapeHtml(label)} ${index + 1}：${escapeHtml(name)}</h3>${content}</article>`;
+    if (current?.mimeType === "application/pdf") return card(recordPdfPreview(url, { quoteName: name, compact: !matchContract }));
     const previewButton = data?.mode === "SNAPSHOT" ? `data-attachment-snapshot-preview="${escapeHtml(id)}"` : `data-attachment-preview="${escapeHtml(id)}" data-version-id="${escapeHtml(current?.id || "")}"`;
-    return `<article class="quote-inline-attachment"><h3>${escapeHtml(label)} ${index + 1}：${escapeHtml(name)}</h3><button class="button small" type="button" ${previewButton} data-file-mime="${escapeHtml(current?.mimeType || "")}" data-file-name="${escapeHtml(name)}">单独查看</button><iframe class="quote-inline-attachment-frame" sandbox="allow-same-origin" loading="lazy" title="${escapeHtml(name)} 内容预览" src="/api/${route}/${encodeURIComponent(id)}/preview${version}"></iframe></article>`;
+    const preview = matchContract && ["image/png", "image/jpeg"].includes(current?.mimeType)
+      ? `<img class="record-preview-image" loading="lazy" src="${escapeHtml(url)}" alt="${escapeHtml(name)}" />`
+      : `<iframe class="quote-inline-attachment-frame" sandbox="allow-same-origin" loading="lazy" title="${escapeHtml(name)} 内容预览" src="${escapeHtml(url)}"></iframe>`;
+    return card(`<button class="button small" type="button" ${previewButton} data-file-mime="${escapeHtml(current?.mimeType || "")}" data-file-name="${escapeHtml(name)}">单独查看</button>${preview}`);
   }).join("");
   return `<section class="quote-inline-attachments" data-quote-inline-target="${escapeHtml(quoteVersionId)}"${items.length ? "" : " hidden"}>${cards}</section>`;
 }
@@ -601,6 +616,7 @@ const workspaceIcons = {
   "map": "<path d=\"M19 9c0 5-7 11-7 11S5 14 5 9a7 7 0 0114 0Z\"/><circle cx=\"12\" cy=\"9\" r=\"2.5\"/>",
   "bell": "<path d=\"M5 17h14l-2-3V9a5 5 0 00-10 0v5zM10 21h4\"/>",
   "box": "<path d=\"M4 6h16v14H4zM3 3h18v4H3zm6 8h6\"/>",
+  "external-link": '<path d="M13 5h6v6m0-6-9 9M17 13v6H5V7h6"/>',
   "gear": "<circle cx=\"12\" cy=\"12\" r=\"5\"/><path d=\"M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3m0-14-3 3m-8 8-3 3\"/>",
   "nav-user-icon": "<circle cx=\"12\" cy=\"8\" r=\"3\"/><path d=\"M5 20v-2a7 7 0 0114 0v2\"/>",
   "nav-login-icon": "<path d=\"M11 5H4v14h7m0-7h9m-3-3 3 3-3 3\"/>"
@@ -673,6 +689,22 @@ async function refreshReminderBadge() {
   } catch { /* The center itself shows a loading error when opened. */ }
 }
 
+let externalLinksRequest = 0;
+async function refreshExternalShortcuts() {
+  const section = root.querySelector("#external-shortcuts");
+  if (!section || !state.user) return;
+  const request = ++externalLinksRequest;
+  try {
+    const { items } = await api("/api/external-links");
+    if (request !== externalLinksRequest || !section.isConnected) return;
+    section.hidden = !items.length;
+    section.innerHTML = items.length ? '<h2 class="nav-group-title" id="external-shortcuts-title">常用链接</h2>' +
+      items.map(({ label, url }) =>
+        `<a class="nav-external-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}（在新标签页打开）"><span class="nav-icon" aria-hidden="true">${workspaceIcon("external-link")}</span><span class="nav-label">${escapeHtml(label)}</span></a>`
+      ).join("") : "";
+  } catch { /* An unavailable shortcuts list must not prevent the main app from loading. */ }
+}
+
 function renderShell() {
   dialogRoot.classList.toggle("workspace-dialog-scope", isCoreLaunch());
   const reminderBell = moduleEnabled("reminders") ? `<button class="bell" data-action="open-reminders" aria-label="打开统一提醒中心">${workspaceIcon("bell")}<span>提醒中心</span><span class="bell-count" id="bell-count" hidden></span></button>` : "";
@@ -682,7 +714,7 @@ function renderShell() {
       <button type="button" class="sidebar-overlay" data-action="close-sidebar" tabindex="-1" aria-label="关闭导航"></button>
       <aside class="sidebar" id="side-navigation" aria-label="侧边导航">
         <div class="brand"><span class="brand-mark haihong-brand-mark"><img src="/assets/haihong-mark.svg" width="33" height="33" alt="" /></span><div><strong>海弘售前协同</strong><small>Presales Hub</small></div><button type="button" class="sidebar-toggle sidebar-desktop-toggle" data-action="toggle-sidebar" aria-controls="side-navigation" aria-label="收起导航"><svg class="workspace-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg></button><button type="button" class="sidebar-close" data-action="close-sidebar" aria-label="关闭导航">×</button></div>
-        <nav class="nav" id="nav" aria-label="主导航">${groupedNavMarkup()}</nav>
+        <nav class="nav" id="nav" aria-label="主导航">${groupedNavMarkup()}<section class="nav-group" id="external-shortcuts" aria-labelledby="external-shortcuts-title" hidden></section></nav>
         <div class="sidebar-foot"><button class="sidebar-profile" type="button" data-action="edit-profile" aria-label="维护个人资料" title="维护手机和邮箱"><span class="user-avatar">${escapeHtml(state.user.displayName.slice(0, 1))}</span><span class="sidebar-profile-copy"><strong>${escapeHtml(state.user.displayName)}</strong><small>${escapeHtml(profileState)}</small></span><span class="sidebar-mobile-label" aria-hidden="true">我的</span></button><button class="logout" data-action="logout" aria-label="退出登录" title="退出登录"><span aria-hidden="true">${workspaceIcon("nav-login-icon") || "⇥"}</span><span>退出登录</span></button></div>
       </aside>
       <div class="main">
@@ -720,6 +752,7 @@ async function go(page) {
   if (page !== "map") mapRenderGate.invalidate();
   if (page !== "survey-records") surveyRecordRenderGate.invalidate();
   closeSidebarDrawer();
+  void refreshExternalShortcuts();
   if (page !== "reminders") { reminderCenterRequest++; void refreshReminderBadge(); }
   state.page = page;
   setWorkspaceCrumb(navItems().find(([key]) => key === page)?.[2] || "售前协同");
@@ -895,7 +928,7 @@ function customerQuoteRows(quotes, writable) {
   if (!currentQuotes.length) return `<div class="empty">暂无报价</div>`;
   return `<div class="table-wrap"><table class="quote-list-table"><thead><tr><th>报价 / 版本</th><th>所属项目</th><th>最终报价（含税）</th><th>提交 / 调价人</th><th>发起时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${currentQuotes.map(item => `<tr>
     <td data-label="报价 / 版本"><strong>${escapeHtml(item.quoteNumber)} · ${escapeHtml(item.versionLabel)}</strong></td>
-    <td data-label="所属项目">${escapeHtml(item.project?.name || "待关联")}</td>
+    <td data-label="所属项目">${escapeHtml((item.displayProject || item.project)?.name || "待关联")}</td>
     <td data-label="最终报价（含税）"><strong>${formatMoney(item.finalDiscountCents)}</strong></td>
     <td data-label="提交 / 调价人">${quoteOperatorCell(item)}</td>
     <td data-label="发起时间">${formatTime(item.submittedAt || submittedByQuote.get(item.quoteId))}</td>
@@ -928,7 +961,6 @@ function customerProjectsPanel(customer, projects, quotes, uploadedContracts, co
 }
 
 function customerManagementTabs() {
-  if (state.user.role === "VP") return "";
   return `<nav class="customer-tabs customer-management-tabs" aria-label="客户管理视图">
     <button type="button" data-customer-management-tab="list" ${state.customerView === "list" ? 'class="active" aria-current="page"' : ""}>客户列表</button>
     <button type="button" data-customer-management-tab="followups" ${state.customerView === "followups" ? 'class="active" aria-current="page"' : ""}>跟进汇总</button>
@@ -936,7 +968,7 @@ function customerManagementTabs() {
 }
 
 async function renderCustomers(content, search = null) {
-  if (state.customerView === "followups" && state.user.role !== "VP") return renderFollowupSummary(content);
+  if (state.customerView === "followups") return renderFollowupSummary(content);
   if (typeof search === "string") state.customerFilters.search = search;
   const requestId = customerRenderGate.begin();
   const filters = { ...state.customerFilters };
@@ -958,10 +990,10 @@ async function renderCustomers(content, search = null) {
     <td>${customerStarButton(customer)}</td>
     <td><button class="text-button customer-name-link" type="button" data-customer-open="${escapeHtml(customer.id)}" title="查看客户档案"><strong>${escapeHtml(customer.fullName)}</strong></button>${customer.shortName && customer.shortName !== customer.fullName ? `<small>${escapeHtml(customer.shortName)}</small>` : ""}</td>
     <td><span class="tag ${customer.relationshipStatus === "DEAL" ? "green" : ""}">${escapeHtml(customerRelationshipLabels[customer.relationshipStatus] || "潜在客户")}</span><small class="customer-project-summary">${escapeHtml(customerProjectSummary(customer))}</small></td>
-    <td>${escapeHtml(customer.needSummary || "—")}</td><td>${escapeHtml(customer.province || customer.city || "—")}${customer.province && customer.city ? `<small>${escapeHtml(customer.city)}</small>` : ""}</td><td>${escapeHtml(customer.owner.displayName)}</td>
+    <td><span class="customer-need-preview">${escapeHtml(customer.needSummary || "—")}</span></td><td class="customer-region-cell"><span>${escapeHtml(customer.province || customer.city || "—")}</span>${customer.province && customer.city ? `<small>${escapeHtml(customer.city)}</small>` : ""}</td><td class="customer-owner-cell">${escapeHtml(customer.owner.displayName)}</td>
     <td class="customer-date-cell">${formatTime(customer.updatedAt)}<small>登记 ${escapeHtml(customer.registeredOn || "—")}</small></td>
     <td><button class="button" type="button" data-customer-open="${escapeHtml(customer.id)}" aria-label="查看客户档案：${escapeHtml(customer.fullName)}">查看</button></td></tr>`;
-  const table = state.customers.length ? `<div class="table-wrap customer-table-view" role="region" aria-label="客户列表，可横向滚动" tabindex="0"><table><thead><tr><th>关注</th><th>客户名称</th><th>合作关系 / 项目概况</th><th>需求</th><th>区域</th><th>负责人</th><th>更新时间</th><th>查看客户档案</th></tr></thead><tbody>${state.customers.map(row).join("")}</tbody></table></div>` : `<div class="empty">当前权限和筛选条件下没有客户</div>`;
+  const table = state.customers.length ? `<div class="table-wrap customer-table-view" role="region" aria-label="客户列表，可横向滚动" tabindex="0"><table><colgroup><col class="customer-col-star" /><col class="customer-col-name" /><col class="customer-col-project" /><col class="customer-col-need" /><col class="customer-col-region" /><col class="customer-col-owner" /><col class="customer-col-date" /><col class="customer-col-action" /></colgroup><thead><tr><th>关注</th><th>客户名称</th><th class="customer-project-column-heading">合作关系 / 项目概况</th><th>需求</th><th>区域</th><th>负责人</th><th>更新时间</th><th>查看客户档案</th></tr></thead><tbody>${state.customers.map(row).join("")}</tbody></table></div>` : `<div class="empty">当前权限和筛选条件下没有客户</div>`;
   const relation = (key, label, count) => `<button type="button" class="button${(filters.relationshipStatus || "") === key ? " primary" : ""}" aria-pressed="${(filters.relationshipStatus || "") === key}" data-customer-relationship="${key}">${escapeHtml(label)}<span class="customer-chip-count">${count}</span></button>`;
   const select = (id, label, placeholder, choices, value, display) => `<div class="field"><label for="${id}">${label}</label><select id="${id}"><option value="">${placeholder}</option>${selectOptions(choices, value, display)}</select></div>`;
   const date = (id, label, value) => `<div class="field"><label for="${id}">${label}</label><input type="date" id="${id}" value="${escapeHtml(value)}" /></div>`;
@@ -970,7 +1002,7 @@ async function renderCustomers(content, search = null) {
     content.innerHTML = `<div id="customer-directory" class="customer-prototype"></div><section id="customer-detail-page" class="customer-prototype" aria-label="客户档案" hidden></section>`;
     list = content.querySelector("#customer-directory");
   }
-  const followup = state.user.role !== "VP" ? '<button type="button" class="button" data-customer-management-tab="followups">跟进汇总</button>' : "";
+  const followup = '<button type="button" class="button" data-customer-management-tab="followups">跟进汇总</button>';
   list.innerHTML = `${customerPageHeading("售前协同", "客户管理", "在这里维护客户档案、合作关系和项目机会。", createAction + followup)}
     <section class="card customer-prototype-filter" aria-label="客户筛选">
       <div class="card-head"><h2>筛选客户</h2><div class="actions"><button type="button" class="button primary" data-action="search-customers">应用筛选</button><button type="button" class="button" data-action="reset-customer-filters">重置</button></div></div>
@@ -995,7 +1027,8 @@ async function renderCustomers(content, search = null) {
 async function renderFollowupSummary(content) {
   setWorkspaceCrumb("跟进汇总");
   const filters = state.followupSummaryFilters || { ...followupWeekRange(), customer: "", method: "", keyword: "", page: 1 };
-  content.innerHTML = `${customerPageHeading("客户管理", "跟进汇总", "按沟通日期查询客户跟进记录。", '<button type="button" class="button" data-customer-management-tab="list">返回客户管理</button>')}
+  const scopeDescription = state.user.role === "PRESALES" ? "只显示当前由你负责的客户跟进记录。" : "按沟通日期查看全团队的跟进记录。";
+  content.innerHTML = `${customerPageHeading("客户管理", "跟进汇总", scopeDescription, '<button type="button" class="button" data-customer-management-tab="list">返回客户管理</button>')}
     <form id="followup-summary-filters" class="card workspace-filter" aria-label="跟进筛选" novalidate>
       ${workspaceFilterHeading("跟进记录筛选", '<button class="button primary" type="submit">应用筛选</button><button class="button" type="button" data-followup-reset>重置</button>')}
       <div class="customer-prototype-fields followup-summary-fields">
@@ -1063,7 +1096,6 @@ function renderFollowupSummaryResults({ items, recordCount, customerCount, page,
   const rows = items.map(item => `<tr>
     <td data-label="沟通日期"><time datetime="${escapeHtml(item.occurredOn)}">${escapeHtml(item.occurredOn)}</time></td>
     <td data-label="客户"><button class="text-button customer-name-link" data-customer-open="${escapeHtml(item.customer.id)}" data-customer-open-section="followups">${escapeHtml(item.customer.name)}</button></td>
-    <td data-label="跟进对象">${escapeHtml(followupScopeLabel(item))}</td>
     <td data-label="沟通方式"><span class="tag">${escapeHtml(followupMethodLabels[item.method] || "其他")}</span></td>
     <td data-label="沟通要点"><p class="customer-followup-content">${escapeHtml(item.content)}</p></td>
     <td data-label="登记人">${escapeHtml(item.recordedBy.displayName)}</td>
@@ -1073,7 +1105,7 @@ function renderFollowupSummaryResults({ items, recordCount, customerCount, page,
       <strong role="status">${recordCount} 条跟进 · 涉及 ${customerCount} 家客户</strong>
       <span class="muted">${escapeHtml(from)} 至 ${escapeHtml(to)}</span>
     </div>
-    ${rows ? `<div class="table-wrap"><table class="followup-summary-table" aria-label="跟进记录"><thead><tr><th scope="col">沟通日期</th><th scope="col">客户</th><th scope="col">跟进对象</th><th scope="col">沟通方式</th><th scope="col">沟通要点</th><th scope="col">登记人</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty">当前筛选范围内暂无跟进记录</div>'}
+    ${rows ? `<div class="table-wrap"><table class="followup-summary-table" aria-label="跟进记录"><thead><tr><th scope="col">沟通日期</th><th scope="col">客户</th><th scope="col">沟通方式</th><th scope="col">沟通要点</th><th scope="col">登记人</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty">当前筛选范围内暂无跟进记录</div>'}
     ${totalPages > 1 ? `<nav class="actions followup-pagination" aria-label="跟进记录分页"><button class="button small" data-followup-summary-page="${page - 1}" ${page === 1 ? "disabled" : ""}>上一页</button><span>第 ${page} / ${totalPages} 页</span><button class="button small" data-followup-summary-page="${page + 1}" ${page === totalPages ? "disabled" : ""}>下一页</button></nav>` : ""}
   </div>`;
 }
@@ -1239,7 +1271,7 @@ function confirmMapPoint(customerId, position, expectedAssetSha256) {
 function quoteMatchesFilters(quote, filters = state.quoteFilters) {
   const query = String(filters.query || "").trim().toLowerCase();
   if (query) {
-    const searchable = [quote.quoteNumber, quote.versionLabel, quote.metadata?.customerName, quote.customer?.name, quote.project?.name]
+    const searchable = [quote.quoteNumber, quote.versionLabel, quote.metadata?.customerName, quote.customer?.name, quote.displayProject?.name, quote.project?.name]
       .filter(Boolean).join(" ").toLowerCase();
     if (!searchable.includes(query)) return false;
   }
@@ -1266,7 +1298,7 @@ async function renderQuotes(content, { reload = true } = {}) {
         <div class="field"><label for="quote-status-filter">当前状态</label><select id="quote-status-filter"><option value="">全部状态</option>${statusOptions}</select></div>
       </div>
     </section>
-    <section class="card workspace-results">${workspaceResultCount(visibleQuotes.length, state.quotes.length, "报价")}<div class="table-wrap quote-list-wrap"><table class="quote-list-table"><thead><tr><th>报价编号</th><th>客户 / 项目</th><th>最终报价（含税）</th><th>提交 / 调价人</th><th>发起时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visibleQuotes.map(quote => `<tr><td data-label="报价编号"><div>${escapeHtml(quote.quoteNumber)} · ${escapeHtml(quote.versionLabel)}${quoteVersionHistoryNote(quote)}</div></td><td data-label="客户 / 项目">${escapeHtml(quote.metadata?.customerName || quote.customer.name)}<br><small>${escapeHtml(quote.project?.name || "待关联")}</small></td><td data-label="最终报价（含税）"><div><strong>${formatMoney(quote.finalDiscountCents)}</strong>${quote.discountAmountCents > 0 ? `<br><small>优惠 ${formatMoney(quote.discountAmountCents)}</small>` : ""}</div></td><td data-label="提交 / 调价人">${quoteOperatorCell(quote)}</td><td data-label="发起时间">${formatTime(quote.submittedAt || quote.versionHistory?.findLast(version => version.submittedAt)?.submittedAt)}</td><td data-label="状态"><div><span class="tag ${quote.status === "APPROVED" ? "green" : quote.status.includes("RETURNED") ? "red" : "orange"}">${escapeHtml(quoteStatusLabel(quote))}</span>${quote.pendingManagerIssue ? `<br><small>${escapeHtml(quote.pendingManagerIssue.message)}</small>` : ""}</div></td><td data-label="操作"><div class="actions"><button class="button small" data-quote-view="${quote.id}">查看</button>${quote.status === "DRAFT" && canCreate ? `${quote.sourceKind === "UPLOADED" ? `<button class="button small" data-quote-edit="${quote.id}">重新上传</button>` : `<button class="button small" data-quote-edit="${quote.id}">编辑</button>`}<button class="button small primary" data-quote-submit="${quote.id}">发送审批</button>` : ""}${canDecideQuote(quote) ? `<button class="button small primary" data-quote-decision="${quote.id}">处理审批</button>` : ""}${quote.status === "APPROVED" ? `${canCreate ? `<button class="button small" data-quote-revise="${quote.id}">调整价格</button>` : ""}` : ""}${state.user.role === "ADMIN" ? `<button class="button small danger" data-delete-quote="${quote.quoteId}" data-delete-name="${escapeHtml(quote.quoteNumber)}">删除</button>` : ""}</div></td></tr>`).join("")}</tbody></table>${visibleQuotes.length ? "" : `<div class="empty">当前筛选条件下没有报价</div>`}</div></section>`;
+    <section class="card workspace-results">${workspaceResultCount(visibleQuotes.length, state.quotes.length, "报价")}<div class="table-wrap quote-list-wrap"><table class="quote-list-table"><thead><tr><th>报价编号</th><th>客户 / 项目</th><th>最终报价（含税）</th><th>提交 / 调价人</th><th>发起时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visibleQuotes.map(quote => `<tr><td data-label="报价编号"><div>${escapeHtml(quote.quoteNumber)} · ${escapeHtml(quote.versionLabel)}${quoteVersionHistoryNote(quote)}</div></td><td data-label="客户 / 项目">${escapeHtml(quote.metadata?.customerName || quote.customer.name)}<br><small>${escapeHtml((quote.displayProject || quote.project)?.name || "待关联")}</small></td><td data-label="最终报价（含税）"><div><strong>${formatMoney(quote.finalDiscountCents)}</strong>${quote.discountAmountCents > 0 ? `<br><small>优惠 ${formatMoney(quote.discountAmountCents)}</small>` : ""}</div></td><td data-label="提交 / 调价人">${quoteOperatorCell(quote)}</td><td data-label="发起时间">${formatTime(quote.submittedAt || quote.versionHistory?.findLast(version => version.submittedAt)?.submittedAt)}</td><td data-label="状态"><div><span class="tag ${quote.status === "APPROVED" ? "green" : quote.status.includes("RETURNED") ? "red" : "orange"}">${escapeHtml(quoteStatusLabel(quote))}</span>${quote.pendingManagerIssue ? `<br><small>${escapeHtml(quote.pendingManagerIssue.message)}</small>` : ""}</div></td><td data-label="操作"><div class="actions"><button class="button small" data-quote-view="${quote.id}">查看</button>${quote.status === "DRAFT" && canCreate ? `${quote.sourceKind === "UPLOADED" ? `<button class="button small" data-quote-edit="${quote.id}">重新上传</button>` : `<button class="button small" data-quote-edit="${quote.id}">编辑</button>`}<button class="button small primary" data-quote-submit="${quote.id}">发送审批</button>` : ""}${canDecideQuote(quote) ? `<button class="button small primary" data-quote-decision="${quote.id}">处理审批</button>` : ""}${quote.status === "APPROVED" ? `${canCreate ? `<button class="button small" data-quote-revise="${quote.id}">调整价格</button>` : ""}` : ""}${state.user.role === "ADMIN" ? `<button class="button small danger" data-delete-quote="${quote.quoteId}" data-delete-name="${escapeHtml(quote.quoteNumber)}">删除</button>` : ""}</div></td></tr>`).join("")}</tbody></table>${visibleQuotes.length ? "" : `<div class="empty">当前筛选条件下没有报价</div>`}</div></section>`;
 }
 
 function surveyRecordRows(items, { showCustomer = true } = {}) {
@@ -1391,7 +1423,7 @@ async function openSurveyRecordDetail(id, { replace = false, readOnly = false } 
     const writable = record.canEdit && !readOnly;
     openDialog("查看调研记录", `<div data-survey-record-customer="${escapeHtml(record.customer.id)}">
       ${customerPageHeading("调研记录 / 查看调研记录", record.customer.name, `${escapeHtml(record.project?.name || "待关联")} · ${escapeHtml(record.surveyedOn)} · 登记人：${escapeHtml(record.createdBy.displayName)}`, writable ? `<button class="button" data-survey-record-edit="${escapeHtml(id)}">编辑登记</button>` : "")}
-      <div class="${readOnly ? "" : "workspace-detail-split"}"><section class="card survey-information-card"><div class="card-head"><h2>调研信息</h2></div>
+      <div class="record-detail-layout"><section class="card survey-information-card"><div class="card-head"><h2>调研信息</h2></div>
       <div class="customer-master-grid">
         <div><span>所属项目</span><strong>${escapeHtml(record.project?.name || "待关联")}</strong></div><div><span>调研日期</span><strong>${escapeHtml(record.surveyedOn)}</strong></div>
         <div class="full"><span>调研结论</span><p>${escapeHtml(record.conclusion)}</p></div>
@@ -1411,21 +1443,31 @@ function surveyReviewTone(result) {
   return result === "FEASIBLE" ? "green" : result === "NOT_FEASIBLE" ? "red" : "orange";
 }
 
+function surveyReviewEventRows(item, number = 1) {
+  const versionLabel = `第 ${number} 次`;
+  const rows = [{
+    versionLabel, stage: number > 1 ? "重新提交" : "提交审批", reviewer: item.submittedBy?.displayName,
+    result: "已提交", tone: "gray", time: formatTime(item.submittedAt),
+    comment: item.requestedScope, isSubmission: true, actionId: item.id
+  }];
+  if (item.result) rows.push({
+    versionLabel, stage: "研发部经理", reviewer: item.reviewer?.displayName,
+    result: surveyReviewLabels[item.result] || "已处理", tone: surveyReviewTone(item.result),
+    time: formatTime(item.decidedAt), comment: item.reason, isReturn: item.result === "NOT_FEASIBLE"
+  });
+  return rows;
+}
+
 function surveyReviewHistory(record, reviews) {
   const pending = reviews.find(item => !item.result);
   const latest = pending || reviews[0];
   const status = latest ? surveyReviewLabels[latest.result] || "待审批" : "未送评";
   const current = pending ? `当前待${pending.reviewer?.displayName || "研发部经理"}评审`
     : latest ? `最近一次技术评审已确认（${status}）` : "调研尚未发起技术评审";
-  const rows = [...reviews].reverse().map((item, index) => ({
-    versionLabel: `第 ${index + 1} 次`, stage: "技术评审", reviewer: item.reviewer?.displayName,
-    result: surveyReviewLabels[item.result] || "待审批", tone: surveyReviewTone(item.result),
-    submitter: item.submittedBy?.displayName, submittedTime: formatTime(item.submittedAt), time: formatTime(item.decidedAt),
-    comment: [item.requestedScope, item.reason].filter(Boolean).join("\n"), actionId: item.id
-  }));
+  const rows = [...reviews].reverse().flatMap((item, index) => surveyReviewEventRows(item, index + 1));
   const actions = record.canEdit && !pending ? `<button class="button small" data-survey-review-submit="${escapeHtml(record.id)}">发起技术评审</button>` : "";
-  return approvalRecordPanel({ status, tone: surveyReviewTone(latest?.result), current, actions, rows, showSubmittedTime: true,
-    empty: "发起评审后会记录发起时间、评审人、结论和备注。", actionAttribute: "data-survey-review-open", actionLabel: "查看评审" });
+  return approvalRecordPanel({ status, tone: surveyReviewTone(latest?.result), current, actions, rows,
+    empty: "发起评审后，提交和处理结果将按顺序显示。", actionAttribute: "data-survey-review-open", actionLabel: "查看评审" });
 }
 
 async function openSurveyReviewSubmission(trigger) {
@@ -1478,13 +1520,11 @@ async function openSurveyReview(id, { deciding = false, replace = false } = {}) 
     const actions = item.canDecide && !deciding ? `<button class="button small primary" data-survey-review-decision="${escapeHtml(id)}" data-survey-review-in-dialog>处理审批</button>` : "";
     const history = approvalRecordPanel({ status, tone: surveyReviewTone(result),
       current: result ? `本次技术评审已确认（${status}）` : `当前待${item.reviewer?.displayName || "研发部经理"}审批`,
-      actions, showSubmittedTime: true,
-      rows: [{ versionLabel: "本次送评", stage: "技术评审", reviewer: item.reviewer?.displayName, result: status,
-        tone: surveyReviewTone(result), submitter: item.submittedBy?.displayName, submittedTime: formatTime(item.submittedAt), time: formatTime(item.decidedAt), comment: item.reason }] });
-    openDialog(title, `<div class="quote-editor-shell quote-reference-layout"><div class="quote-system-panel">
-      <section class="detail-section"><div class="card-head survey-record-detail-head"><div><h3>${escapeHtml(record.customer.name)}</h3><small>提交人：${escapeHtml(item.submittedBy.displayName)}</small></div></div>
+      actions, rows: surveyReviewEventRows(item, item.submissionNumber) });
+    openDialog(title, `<div class="quote-editor-shell record-detail-layout"><div class="quote-system-panel">
+      <section class="detail-section"><div class="card-head survey-record-detail-head"><div><h3>${escapeHtml(record.customer.name)}</h3></div></div>
       <div class="customer-master-grid">
-        <div><span>送评时项目</span><strong>${escapeHtml(record.project?.name || "当时未记录")}</strong></div><div><span>发起评审时间</span><strong>${formatTime(item.submittedAt)}</strong></div>
+        <div><span>送评时项目</span><strong>${escapeHtml(record.project?.name || "当时未记录")}</strong></div>
         <div class="full"><span>评审范围</span><p>${escapeHtml(item.requestedScope)}</p></div>
         <div class="full"><span>送评时的调研结论</span><p>${escapeHtml(record.conclusion)}</p></div>
         ${record.pendingItems ? `<div class="full"><span>送评时的待确认事项</span><p>${escapeHtml(record.pendingItems)}</p></div>` : ""}
@@ -2217,10 +2257,31 @@ async function renderContracts(content, { reload = true } = {}) {
     <section class="card workspace-results">${workspaceResultCount(visible.length, state.uploadedContracts.length, "合同")}${uploadedContractRows(visible)}</section>`;
 }
 
+function fitReadingPreviewFrames(dialog) {
+  for (const frame of dialog.querySelectorAll(".record-file-preview iframe")) {
+    frame.addEventListener("load", () => {
+      try {
+        const main = frame.contentDocument?.querySelector("main.page");
+        if (!main) return;
+        const win = frame.contentWindow;
+        const fit = () => {
+          if (!frame.isConnected) return;
+          const bottom = main.getBoundingClientRect().bottom + win.scrollY;
+          const margin = parseFloat(win.getComputedStyle(main).marginBottom) || 0;
+          const height = Math.ceil(bottom + margin);
+          if (height > 0 && frame.style.height !== `${height}px`) frame.style.height = `${height}px`;
+        };
+        win.addEventListener("resize", fit);
+        fit();
+      } catch { /* Keep the sandboxed preview and original download available. */ }
+    });
+  }
+}
+
 function uploadedContractPreview(contract) {
   const url = `/api/uploaded-contracts/${encodeURIComponent(contract.id)}/preview`;
   if (contract.file.mimeType === "application/pdf") {
-    return `<div class="quote-pdf-preview" data-quote-pdf-preview data-pdf-url="${url}"><span class="quote-pdf-status" data-pdf-status>正在加载 PDF…</span><div class="quote-pdf-pages" data-pdf-pages></div></div>`;
+    return recordPdfPreview(url);
   }
   return `<iframe class="quote-inline-attachment-frame" sandbox="allow-same-origin" loading="lazy" title="合同内容预览" src="${url}"></iframe>`;
 }
@@ -2232,18 +2293,14 @@ function uploadedContractTimeline(contract) {
   const approver = contract.currentApprovalStage === "MANAGER" ? contract.pendingManager?.displayName : null;
   const current = contract.status === "DRAFT" ? "合同尚未发送审批" : contract.status === "APPROVED" ? "审批已全部完成"
     : contract.status === "RETURNED" ? "审批已退回" : `当前${status}${approver ? `（${approver}）` : ""}`;
-  const hasApprovals = version => Boolean(version.approvals?.length);
-  const rows = versionApprovalRows(versions.filter(hasApprovals), contract.id, { fallbackStage: "合同审核", includeSubmission: true });
-  const rejection = versions.flatMap(version => (version.approvals || []).filter(item => item.decision === "REJECTED")
-    .map(item => ({ ...item, versionLabel: version.versionLabel }))).at(-1);
-  const returnReason = rejection ? `<div class="notice danger contract-return-reason"><strong>${escapeHtml(rejection.versionLabel || "")} 退回原因</strong><p class="survey-review-text">${escapeHtml(String(rejection.comment || "").trim() || "未记录退回原因")}</p></div>` : "";
-  const submission = contract.submittedAt && !hasApprovals(contract) ? `<p class="survey-review-text contract-review-submission">发起时间：<span data-contract-submitted-at>${escapeHtml(formatTime(contract.submittedAt))}</span>${contract.submittedBy?.displayName ? ` · 发起人：${escapeHtml(contract.submittedBy.displayName)}` : ""}</p>` : "";
-  const note = contract.note ? `<p class="survey-review-text">提交备注：${escapeHtml(contract.note)}</p>` : "";
-  const archivedFiles = history.filter(version => !hasApprovals(version)).sort((left, right) => right.revision - left.revision);
+  const rows = versionApprovalRows(versions, contract.id, { fallbackStage: "合同审核" });
+  const note = !contract.submittedAt && contract.note ? `<p class="survey-review-text">提交备注：${escapeHtml(contract.note)}</p>` : "";
+  const versionsWithEvents = new Set(rows.map(row => row.versionId));
+  const archivedFiles = history.filter(version => !versionsWithEvents.has(version.id)).sort((left, right) => right.revision - left.revision);
   const archive = archivedFiles.length ? `<details class="contract-unreviewed-archive"><summary>其他历史合同文件（${archivedFiles.length}）</summary><ul class="list">${archivedFiles.map(version => `<li><span>${escapeHtml(version.versionLabel)}${version.originalName ? ` · ${escapeHtml(version.originalName)}` : ""}</span><button class="button small quote-record-file" type="button" data-uploaded-contract-view="${escapeHtml(version.id)}">查看合同</button></li>`).join("")}</ul></details>` : "";
   return approvalRecordPanel({ status, tone: contract.status === "APPROVED" ? "green" : contract.status === "RETURNED" ? "red" : "orange",
-    current, note: returnReason + submission + note, rows, showSubmittedTime: true,
-    empty: "暂无审批记录，审核人处理后会显示在这里。", actionAttribute: "data-uploaded-contract-view", actionLabel: "查看合同", objectLabel: "合同" }) + archive;
+    current, note, rows,
+    empty: "暂无审批记录，提交后会按实际顺序显示。", actionAttribute: "data-uploaded-contract-view", actionLabel: "查看合同", objectLabel: "合同" }) + archive;
 }
 
 async function refreshUploadedContractContext(customerId) {
@@ -2435,9 +2492,9 @@ async function openUploadedContractView(versionId, deciding = false) {
   let decision = "APPROVED";
   let commentInput;
   const decisionPanel = deciding ? `<section class="quote-decision-panel"><fieldset class="quote-decision-options"><legend>审批结果</legend><div class="quote-decision-choices"><label class="quote-decision-choice"><input type="radio" name="uploaded-contract-decision" value="APPROVED" checked /><span>通过</span></label><label class="quote-decision-choice"><input type="radio" name="uploaded-contract-decision" value="REJECTED" /><span>退回</span></label></div></fieldset><div class="field"><label id="uploaded-contract-comment-label" for="uploaded-contract-comment">审批备注</label><textarea id="uploaded-contract-comment" rows="2" placeholder="可填写审批备注">通过</textarea></div></section>` : "";
-  openDialog(`${deciding ? "处理合同审批" : "查看合同"} · ${contract.versionLabel}`, `<div class="quote-editor-shell quote-reference-layout has-uploaded-original"><div><div class="card-head"><strong>${escapeHtml(contract.file.originalName)}</strong></div>${uploadedContractPreview(contract)}</div><div class="quote-system-panel"><div class="quote-view-meta contract-view-meta" aria-label="合同信息"><div><span>客户名称</span><strong>${escapeHtml(contract.customer.name)}</strong></div><div><span>所属项目</span><strong>${escapeHtml(contract.project?.name || "待关联")}</strong>${contract.projectSupplemented ? "<small>事后关联，原送审记录未包含项目</small>" : ""}</div></div>${references}${uploadedContractTimeline(contract)}${decisionPanel}</div></div>`, {
+  openDialog(`${deciding ? "处理合同审批" : "查看合同"} · ${contract.versionLabel}`, `<div class="quote-editor-shell record-detail-layout">${recordFilePreview(contract.file.originalName, uploadedContractPreview(contract), "contract-original-view")}<div class="quote-system-panel"><div class="quote-view-meta contract-view-meta" aria-label="合同信息"><div><span>客户名称</span><strong>${escapeHtml(contract.customer.name)}</strong></div><div><span>所属项目</span><strong>${escapeHtml(contract.project?.name || "待关联")}</strong>${contract.projectSupplemented ? "<small>事后关联，原送审记录未包含项目</small>" : ""}</div></div>${references}${uploadedContractTimeline(contract)}${decisionPanel}</div></div>`, {
     headerActions: fileDownloadActions([{ name: contract.file.originalName, url: `/api/uploaded-contracts/${encodeURIComponent(contract.id)}/download` }]),
-    extraWide: true, dialogClass: "quote-editor-dialog quote-approval-dialog", submitLabel: "确认审批", maximizable: true, maximizeTarget: "合同窗口",
+    extraWide: true, dialogClass: "quote-editor-dialog quote-approval-dialog document-reading-dialog", submitLabel: "确认审批", maximizable: true, maximizeTarget: "合同窗口",
     ...(deciding ? { onSubmit: async () => {
       const comment = commentInput.value.trim();
       if (decision === "REJECTED" && !comment) { commentInput.focus(); throw new Error("退回时请填写原因"); }
@@ -2693,10 +2750,66 @@ function legacyOperatorSettingsSection(result) {
     (rows || '<li>暂无可授权的非管理员账号</li>') + '</ul></section>';
 }
 
+function externalLinkSettingsSection(configuration) {
+  const rows = configuration?.items?.map(({ label, url }) =>
+    `<li><div><strong>${escapeHtml(label)}</strong><small>${escapeHtml(url)}</small></div></li>`
+  ).join("");
+  return `<section class="card external-link-settings" aria-label="外部链接"><div class="card-head"><div><h2>外部链接</h2><small>所有登录用户都可从侧栏的「常用链接」打开。</small></div>${configuration ? '<button type="button" class="button small primary" data-action="edit-external-links">配置链接</button>' : ""}</div><ul class="list">${rows || `<li>${configuration ? "暂无链接，可先添加名称和地址。" : "无法加载外部链接，请刷新后重试。"}</li>`}</ul></section>`;
+}
+
+function externalLinkFormRow({ label = "", url = "" } = {}) {
+  return `<div class="external-link-form-row" data-external-link-row>
+    <label class="field"><span>名称</span><input data-external-link-label maxlength="40" value="${escapeHtml(label)}" placeholder="例如 产品资料" /></label>
+    <label class="field"><span>网页地址</span><input data-external-link-url type="url" maxlength="2048" value="${escapeHtml(url)}" placeholder="https://example.com" /></label>
+    <button type="button" class="button small" data-external-link-remove aria-label="移除此行">移除</button>
+  </div>`;
+}
+
+async function openExternalLinksEditor() {
+  if (state.user?.role !== "ADMIN" || state.page !== "settings") return;
+  const actor = state.user.id;
+  const configuration = await api("/api/external-links");
+  if (state.user?.id !== actor || state.page !== "settings") return;
+  const rows = configuration.items.length ? configuration.items : [{}, {}];
+  openDialog("配置外部链接", `<p class="notice">保存后对所有登录用户可见，链接会在新标签页打开。请勿填写包含账号密码、临时令牌或个人凭证的地址。</p><div data-external-link-rows>${rows.map(externalLinkFormRow).join("")}</div><button type="button" class="button small" data-external-link-add>+ 添加链接</button>`, {
+    wide: true,
+    submitLabel: "保存链接",
+    onSubmit: async () => {
+      const items = [...dialogRoot.querySelectorAll("[data-external-link-row]")].map(row => ({
+        label: row.querySelector("[data-external-link-label]").value.trim(),
+        url: row.querySelector("[data-external-link-url]").value.trim()
+      })).filter(row => row.label || row.url);
+      if (items.some(row => !row.label || !row.url)) throw new Error("请为每个链接填写名称和地址，或移除该行。");
+      await api("/api/admin/external-links", { method: "PUT", body: JSON.stringify({ items, revision: configuration.revision }) });
+      closeDialog();
+      showToast("外部链接已保存");
+      void refreshExternalShortcuts();
+      if (state.page === "settings") await renderSettings(root.querySelector("#content"));
+    }
+  });
+  const list = dialogRoot.querySelector("[data-external-link-rows]");
+  const add = dialogRoot.querySelector("[data-external-link-add]");
+  const update = () => { add.disabled = list.childElementCount >= 10; };
+  add.addEventListener("click", () => {
+    if (list.childElementCount >= 10) return;
+    list.insertAdjacentHTML("beforeend", externalLinkFormRow());
+    list.lastElementChild.querySelector("input").focus();
+    update();
+  });
+  list.addEventListener("click", event => {
+    const remove = event.target.closest("[data-external-link-remove]");
+    if (!remove) return;
+    remove.closest("[data-external-link-row]").remove();
+    update();
+    add.focus();
+  });
+  update();
+}
+
 async function renderSettings(content) {
   if (state.user?.role !== "ADMIN" || state.user.mustChangePassword) return;
   const requestedUserId = state.user.id;
-  const [result, dictionaries, candidates, templates, backupStatus, templateCategories, legacyOperators] = await Promise.all([api("/api/users"), api("/api/customer-dictionaries?includeDisabled=true"), api("/api/customer-dictionaries/candidates"), isCoreLaunch() ? Promise.resolve({ items: [] }) : api("/api/admin/survey-templates"), api("/api/admin/backup-status").catch(() => null), api("/api/admin/template-categories"), state.runtime?.contractLegacyOperators ? api("/api/admin/contract-legacy-operators").catch(() => null) : null]);
+  const [result, dictionaries, candidates, templates, backupStatus, templateCategories, legacyOperators, externalLinks] = await Promise.all([api("/api/users"), api("/api/customer-dictionaries?includeDisabled=true"), api("/api/customer-dictionaries/candidates"), isCoreLaunch() ? Promise.resolve({ items: [] }) : api("/api/admin/survey-templates"), api("/api/admin/backup-status").catch(() => null), api("/api/admin/template-categories"), state.runtime?.contractLegacyOperators ? api("/api/admin/contract-legacy-operators").catch(() => null) : null, api("/api/external-links").catch(() => null)]);
   if (state.user?.id !== requestedUserId || state.user.role !== "ADMIN" || state.user.mustChangePassword || state.page !== "settings" || !content.isConnected) return;
   state.users = result.items;
   state.dictionaryOptions = dictionaries.items;
@@ -2710,11 +2823,12 @@ async function renderSettings(content) {
     ...(state.runtime?.contractLegacyOperators ? [["legacy-operators", "历史报价授权", legacyOperatorSettingsSection(legacyOperators)]] : []),
     ["dictionary", "客户字典", dictionarySettingsSection()],
     ["categories", "模板分类", templateCategorySection],
+    ["external-links", "外部链接", externalLinkSettingsSection(externalLinks)],
     ...(!isCoreLaunch() ? [["survey-templates", "调研模板", surveyTemplateSettingsSection()]] : []),
     ["backup", "备份状态", backupStatusSection(backupStatus)]
   ];
   const active = sections.some(([key]) => key === state.settingsView) ? state.settingsView : "accounts";
-  const heading = customerPageHeading("系统管理", "系统管理", "维护独立账号、客户字典、模板分类和备份状态。", `<button class="button primary" data-action="new-user" ${active === "accounts" ? "" : "hidden"}>+ 创建用户</button>`);
+  const heading = customerPageHeading("系统管理", "系统管理", "维护独立账号、客户字典、模板分类、外部链接和备份状态。", `<button class="button primary" data-action="new-user" ${active === "accounts" ? "" : "hidden"}>+ 创建用户</button>`);
   const tabs = `<nav class="customer-tabs settings-prototype-tabs" aria-label="系统管理视图">${sections.map(([key,label]) => `<button type="button" data-settings-view="${key}" ${active === key ? 'class="active" aria-current="page"' : ""}>${label}</button>`).join("")}</nav>`;
   content.innerHTML = `${heading}${tabs}${sections.map(([key,label,html]) => `<section data-settings-section="${key}" aria-label="${label}" ${active === key ? "" : "hidden"}>${html}</section>`).join("")}`;
   content.onclick = event => {
@@ -2960,7 +3074,17 @@ function openDialog(title, body, { submitLabel = "保存", wide = false, extraWi
       submitButton.textContent = originalLabel;
     }
   });
-  setTimeout(() => document.querySelector(".dialog input, .dialog select, .dialog textarea")?.focus(), 0);
+  const readingDialog = dialogRoot.querySelector(".document-reading-dialog");
+  if (readingDialog) {
+    const scrollArea = readingDialog.querySelector(".dialog-body");
+    scrollArea.tabIndex = 0;
+    scrollArea.setAttribute("role", "region");
+    scrollArea.setAttribute("aria-label", "文件与审批记录");
+    scrollArea.focus({ preventScroll: true });
+    fitReadingPreviewFrames(readingDialog);
+  } else {
+    setTimeout(() => document.querySelector(".dialog input, .dialog select, .dialog textarea")?.focus(), 0);
+  }
   initializeInlinePdfViewers(dialogRoot);
 }
 
@@ -3889,7 +4013,7 @@ async function openQuoteEditor(versionId = null, preselectedCustomerId = null, p
   const pendingQuoteFiles = [];
   const pendingQuotePreviews = new WeakMap();
   const hasDiscount = Boolean(quote && quote.discountAmountCents > 0);
-  openDialog(quote ? "编辑报价" : "创建报价", `<div id="quote-editor" class="quote-editor-shell quote-reference-layout">${quote ? `<div class="quote-editor-save-state">内容自动保存；填写中的不完整行不会阻止继续编辑。<span id="draft-autosave-status" class="draft-save-status" aria-live="polite"></span></div>` : ""}<div class="quote-project-fields" id="quote-project-fields">${quoteProjectFields("quote", projects, selectedCustomerId, quote ? { ...quote.project, locked: quote.status !== "DRAFT" || quote.isCurrent === false } : projects.find(project => project.id === preselectedProjectId && project.customerId === selectedCustomerId), { allowNew: !quote })}</div><article class="quote-paper"><header class="quote-paper-header"><img class="quote-logo-img" src="/assets/quote-logo.png" alt="河南海弘软件技术有限公司 Logo" /><h1>软 件 报 价 单</h1></header><datalist id="quote-customer-options">${customers.map(item => `<option value="${escapeHtml(item.fullName)}"></option>${item.shortName ? `<option value="${escapeHtml(item.shortName)}"></option>` : ""}`).join("")}</datalist><section class="quote-paper-meta quote-reference-meta"><label><span>客　　户：</span><input id="quote-customer-display" list="quote-customer-options" value="${escapeHtml(customerName)}" placeholder="输入或选择客户名称" /></label><label><span>报价单位：</span><input value="河南海弘软件技术有限公司" readonly class="fixed-val" /></label><label><span>编　　号：</span><input id="quote-number" value="${escapeHtml(quote?.quoteNumber || "")}" readonly class="fixed-val" placeholder="保存后自动生成" /></label><label><span>地　　址：</span><input value="河南省鹤壁经济技术开发区渤海路 396 号" readonly class="fixed-val" /></label><label><span>联 系 人：</span><input id="quote-contact-name" value="${escapeHtml(sellerName)}" readonly class="fixed-val" /></label><label><span>邮　　编：</span><input value="458030" readonly class="fixed-val" /></label><label><span>日　　期：</span><input id="quote-date" value="${escapeHtml(meta.quoteDate || today)}" placeholder="YYYY-MM-DD" /></label><label><span>有 效 期：</span><input id="quote-validity" value="${escapeHtml(meta.validity || "30 天")}" /></label><label><span>手　　机：</span><input id="quote-contact-phone" value="${escapeHtml(sellerPhone)}" readonly class="fixed-val" /></label><label><span>电　　话：</span><input value="0392-3357155" readonly class="fixed-val" /></label></section>
+  openDialog(quote ? "编辑报价" : "创建报价", `<div id="quote-editor" class="quote-editor-shell">${quote ? `<div class="quote-editor-save-state">内容自动保存；填写中的不完整行不会阻止继续编辑。<span id="draft-autosave-status" class="draft-save-status" aria-live="polite"></span></div>` : ""}<div class="quote-project-fields" id="quote-project-fields">${quoteProjectFields("quote", projects, selectedCustomerId, quote ? { ...quote.project, locked: quote.status !== "DRAFT" || quote.isCurrent === false } : projects.find(project => project.id === preselectedProjectId && project.customerId === selectedCustomerId), { allowNew: !quote })}</div><article class="quote-paper"><header class="quote-paper-header"><img class="quote-logo-img" src="/assets/quote-logo.png" alt="河南海弘软件技术有限公司 Logo" /><h1>软 件 报 价 单</h1></header><datalist id="quote-customer-options">${customers.map(item => `<option value="${escapeHtml(item.fullName)}"></option>${item.shortName ? `<option value="${escapeHtml(item.shortName)}"></option>` : ""}`).join("")}</datalist><section class="quote-paper-meta quote-reference-meta"><label><span>客　　户：</span><input id="quote-customer-display" list="quote-customer-options" value="${escapeHtml(customerName)}" placeholder="输入或选择客户名称" /></label><label><span>报价单位：</span><input value="河南海弘软件技术有限公司" readonly class="fixed-val" /></label><label><span>编　　号：</span><input id="quote-number" value="${escapeHtml(quote?.quoteNumber || "")}" readonly class="fixed-val" placeholder="保存后自动生成" /></label><label><span>地　　址：</span><input value="河南省鹤壁经济技术开发区渤海路 396 号" readonly class="fixed-val" /></label><label><span>联 系 人：</span><input id="quote-contact-name" value="${escapeHtml(sellerName)}" readonly class="fixed-val" /></label><label><span>邮　　编：</span><input value="458030" readonly class="fixed-val" /></label><label><span>日　　期：</span><input id="quote-date" value="${escapeHtml(meta.quoteDate || today)}" placeholder="YYYY-MM-DD" /></label><label><span>有 效 期：</span><input id="quote-validity" value="${escapeHtml(meta.validity || "30 天")}" /></label><label><span>手　　机：</span><input id="quote-contact-phone" value="${escapeHtml(sellerPhone)}" readonly class="fixed-val" /></label><label><span>电　　话：</span><input value="0392-3357155" readonly class="fixed-val" /></label></section>
     <section class="quote-paper-section"><h2>项目总价</h2><div class="table-wrap"><table class="quote-editor-table quote-summary-table"><thead><tr><th>序号</th><th>项目/型号</th><th>单位</th><th>数量</th><th>未税<br>单价(元)</th><th>未税<br>金额(元)</th><th>含税<br>金额(元)</th><th>备注</th><th></th></tr></thead><tbody id="quote-summary-items">${rows.map(item => quoteEditorRow(item, "SUMMARY")).join("")}</tbody><tfoot><tr><td colspan="5" class="qe-total-label">合计：</td><td id="quote-subtotal-untaxed">0.00</td><td id="quote-subtotal-preview">0.00</td><td></td><td class="qe-action"></td></tr><tr id="quote-discount-row" class="quote-final-row"${hasDiscount ? "" : " hidden"}><td colspan="5" class="qe-total-label">优惠后合计：</td><td id="quote-final-untaxed">—</td><td><input id="quote-final-price" inputmode="decimal" value="${quote ? plainQuoteMoney(quote.finalDiscountCents) : ""}" ${hasDiscount ? "data-touched=\"true\"" : ""} placeholder="填写优惠后金额" /></td><td id="quote-discount-note" class="qe-discount-note"></td><td class="qe-action"></td></tr></tfoot></table></div><div class="quote-add-row-wrap"><button class="quote-add-row" type="button" data-add-quote-row="SUMMARY">+ 添加总价行</button><button class="quote-add-row" type="button" data-quote-discount-toggle aria-expanded="${hasDiscount}">${hasDiscount ? "取消优惠" : "+ 设置优惠"}</button></div></section>
     <section class="quote-paper-section"><h2>项目费用明细</h2><div class="table-wrap"><table class="quote-editor-table quote-detail-table"><thead><tr><th>序号</th><th>项目</th><th>子项</th><th>单位</th><th>数量</th><th>未税<br>单价(元)</th><th>未税<br>金额(元)</th><th>含税<br>金额(元)</th><th>备注</th><th></th></tr></thead><tbody id="quote-detail-items">${detailRows.map(item => quoteEditorRow(item, "DETAIL")).join("")}</tbody><tfoot><tr><td colspan="6" class="qe-total-label">合计：</td><td id="quote-detail-untaxed">0.00</td><td id="quote-detail-preview">0.00</td><td></td><td class="qe-action"></td></tr><tr><td colspan="10" class="quote-note-cell"><textarea id="quote-notes" rows="1" placeholder="备注 / 注意事项（必填）">${escapeHtml(quote?.notes || "注：不含第三方设备、系统开放及开发接口协议费用")}</textarea></td></tr></tfoot></table></div><div class="quote-add-row-wrap"><button class="quote-add-row" type="button" data-add-quote-row="DETAIL">+ 添加明细行</button></div></section>
     <section class="quote-paper-terms"><div class="quote-uppercase-line">含 <strong id="quote-tax-rate-label">13%</strong> 增值税，合计金额（大写）：<strong id="quote-amount-upper">零元整</strong></div><label><span>交　　期：</span><input id="quote-delivery" value="${escapeHtml(meta.deliveryTerms || "按双方合同约定")}" /></label><label><span>付款方式：</span><input id="quote-payment" value="${escapeHtml(meta.paymentTerms || "按双方合同约定")}" /></label><label><span>开 户 行：</span><input id="quote-bank" value="${escapeHtml(meta.bankName || "")}" /></label><label><span>账　　号：</span><input id="quote-account" value="${escapeHtml(meta.bankAccount || "")}" /></label></section><p class="quote-service-copy">倘若您对以上内容有任何疑义，请及时与我们联系。我们将竭诚为您服务！</p><section class="quote-sign"><label><span>报 价 人：</span><input id="quote-seller-name" value="${escapeHtml(sellerName)}" readonly class="fixed-val" /></label><label><span>手　　机：</span><input id="quote-seller-phone" value="${escapeHtml(sellerPhone)}" readonly class="fixed-val" /></label><label><span>邮　　箱：</span><input id="quote-seller-email" type="email" value="${escapeHtml(sellerEmail)}" readonly class="fixed-val" /></label></section></article>${quote ? quoteInlineAttachments(quote.attachments, quote.id) : `<section id="quote-pending-inline" class="quote-inline-attachments" hidden></section>`}<div class="quote-system-panel">${quote ? `${quoteApprovalTimeline(quote)}${attachmentBlock({ title: "报价附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id, writable: true })}` : `<section class="detail-section pending-quote-attachments"><div class="card-head"><h3>报价附件 <span class="muted" id="pending-quote-file-count">(0)</span></h3><button class="button small" type="button" id="pending-quote-file-pick">+ 添加文件</button><input id="pending-quote-files" class="attachment-file-input" type="file" accept=".docx" multiple /></div><ul class="list attachment-list" id="pending-quote-file-list"><li class="empty attachment-empty">暂无附件</li></ul><small class="attachment-help">仅支持 Word（DOCX），单文件不超过 20 MB。</small></section>`}</div></div>`, {
@@ -4086,38 +4210,47 @@ function quoteVersionArchive(quote) {
   return `<section class="detail-section quote-version-archive"><div class="card-head"><div><h2>历史报价与文件</h2><small>每次调价或退回均保留原报价、审批记录和当时锁定的附件</small></div><span class="tag">${history.length} 个历史版本</span></div><ul class="list">${history.map(version => `<li><div><strong>${escapeHtml(version.versionLabel)} · ${escapeHtml(quoteStatusLabel(version))}</strong><small>创建于 ${formatTime(version.createdAt)}${version.submittedAt ? ` · 发送于 ${formatTime(version.submittedAt)}` : ""} · ${version.approvals?.length || 0} 条审批记录</small></div><button class="button small" type="button" data-quote-view="${version.id}">查看原报价与文件</button></li>`).join("")}</ul></section>`;
 }
 
-function versionApprovalRows(versions, currentId, { showCurrentLink = false, fallbackStage, includeSubmission = false }) {
+function versionApprovalRows(versions, currentId, { showCurrentLink = false, fallbackStage }) {
+  let seenSubmission = false;
   return versions.flatMap(version => {
     const actionId = version.canView !== false && (showCurrentLink || version.id !== currentId) ? version.id : null;
     const entries = Array.isArray(version.approvals) ? version.approvals : [];
     if (version.priceAdjustment) {
       const adjustment = version.priceAdjustment;
-      return [{ versionLabel: version.versionLabel, stage: "价格调整", reviewer: adjustment.operator?.displayName,
+      return [{ versionId: version.id, versionLabel: version.versionLabel, stage: "价格调整", reviewer: adjustment.operator?.displayName,
         result: "调价已生效", tone: "green", time: formatTime(adjustment.effectiveAt), comment: adjustment.reason,
         amountChange: `${formatMoney(adjustment.previousAmountCents)} → ${formatMoney(adjustment.amountCents)}`,
         isAdjustment: true, actionId, actionText: version.id === currentId ? "当前版本" : "—" }];
     }
-    const submission = includeSubmission ? { submittedTime: formatTime(version.submittedAt), submitter: version.submittedBy?.displayName } : {};
-    if (!entries.length) return version.id === currentId && !(includeSubmission && version.submittedAt) ? [] : [{ versionLabel: version.versionLabel, result: "尚无审批", actionId, ...submission }];
-    return entries.map(item => ({
-      versionLabel: version.versionLabel, stage: approvalStageLabels[item.stage] || fallbackStage, ...submission,
-      reviewer: item.approver.displayName, result: displayEnum(item.decision, approvalDecisionLabels, "已处理"),
-      tone: item.decision === "APPROVED" ? "green" : "red", time: formatTime(item.createdAt), comment: item.comment, actionId
-    }));
+    const rows = [];
+    if (version.submittedAt || version.submittedBy?.displayName) {
+      rows.push({ versionId: version.id, versionLabel: version.versionLabel, stage: seenSubmission ? "重新提交" : "提交审批",
+        reviewer: version.submittedBy?.displayName, result: "已提交", tone: "gray", time: formatTime(version.submittedAt),
+        comment: version.note, isSubmission: true, actionId });
+      seenSubmission = true;
+    }
+    for (const [index, item] of entries.entries()) {
+      rows.push({ versionId: version.id, versionLabel: version.versionLabel, stage: approvalStageLabels[item.stage] || fallbackStage,
+        reviewer: item.approver.displayName, result: displayEnum(item.decision, approvalDecisionLabels, "已处理"),
+        tone: item.decision === "APPROVED" ? "green" : "red", time: formatTime(item.createdAt),
+        comment: item.comment, isReturn: item.decision === "REJECTED", actionId: index === 0 && !rows.length ? actionId : null });
+    }
+    if (entries.length) seenSubmission = true;
+    return rows;
   });
 }
 
 function approvalRecordPanel({ status, tone, current, rows, actions = "", note = "", actionAttribute, actionLabel, objectLabel,
-  title = "审批记录", ariaLabel = "", commentLabel = "查看完整审批备注", showSubmittedTime = false,
-  columnLabels = { stage: "审核环节", reviewer: "审核人", result: "审核结果", time: "审核时间" },
-  empty = "尚无审批记录，发送后将自动记录审核人、审核时间和备注。" }) {
+  title = "审批记录", ariaLabel = "", commentLabel = "查看完整审批备注",
+  empty = "暂无审批记录，提交后会按实际顺序显示。" }) {
   const badge = `<span class="tag ${tone}">${escapeHtml(status)}</span>`;
-  return `<section class="quote-approval-panel"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ""}><div class="quote-approval-heading"><div><span class="section-kicker">内部审核留痕</span><h2>${escapeHtml(title)}</h2></div>${actions ? `<div class="actions">${badge}${actions}</div>` : badge}</div><div class="quote-approval-current">${escapeHtml(current)}</div>${note}${rows.length ? `<div class="table-wrap"><table class="quote-approval-records"${showSubmittedTime ? " data-show-submission" : ""}>
-    <colgroup><col class="quote-col-version" /><col class="quote-col-stage" /><col class="quote-col-reviewer" /><col class="quote-col-result" />${showSubmittedTime ? '<col class="quote-col-reviewer" /><col class="quote-col-time" />' : ""}<col class="quote-col-time" /><col class="quote-col-comment" /><col class="quote-col-action" /></colgroup>
-    <thead><tr><th>版本</th><th>${escapeHtml(columnLabels.stage)}</th><th>${escapeHtml(columnLabels.reviewer)}</th><th>${escapeHtml(columnLabels.result)}</th>${showSubmittedTime ? '<th>发起人</th><th>发起时间</th>' : ""}<th>${escapeHtml(columnLabels.time)}</th><th>备注</th><th>操作</th></tr></thead><tbody>${rows.map(row => {
+  return `<section class="quote-approval-panel"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ""}><div class="quote-approval-heading"><div><span class="section-kicker">内部审核留痕</span><h2>${escapeHtml(title)}</h2></div>${actions ? `<div class="actions">${badge}${actions}</div>` : badge}</div><div class="quote-approval-current">${escapeHtml(current)}</div>${note}${rows.length ? `<div class="approval-records-wrap"><table class="quote-approval-records">
+    <colgroup><col class="quote-col-version" /><col class="quote-col-stage" /><col class="quote-col-reviewer" /><col class="quote-col-result" /><col class="quote-col-time" /><col class="quote-col-comment" /><col class="quote-col-action" /></colgroup>
+    <thead><tr><th>版本</th><th>处理环节</th><th>处理人</th><th>结果</th><th>时间</th><th>备注</th><th>操作</th></tr></thead><tbody>${rows.map(row => {
       const comment = String(row.comment || "");
       const action = row.actionId ? `<button class="button small quote-record-file" type="button" ${actionAttribute}="${escapeHtml(row.actionId)}"${objectLabel ? ` aria-label="查看 ${escapeHtml(row.versionLabel)} 的${objectLabel}"` : ""}>${escapeHtml(actionLabel)}</button>` : escapeHtml(row.actionText || "—");
-      return `<tr${row.isAdjustment ? ` class="quote-record-adjustment"` : ""}><td data-label="版本">${escapeHtml(row.versionLabel)}</td><td data-label="${escapeHtml(columnLabels.stage)}">${escapeHtml(row.stage || "—")}</td><td data-label="${escapeHtml(columnLabels.reviewer)}">${escapeHtml(row.reviewer || "—")}</td><td data-label="${escapeHtml(columnLabels.result)}">${row.tone ? `<span class="tag ${row.tone}">${escapeHtml(row.result)}</span>` : escapeHtml(row.result)}</td>${showSubmittedTime ? `<td data-label="发起人">${escapeHtml(row.submitter || "—")}</td><td data-label="发起时间">${escapeHtml(row.submittedTime || "—")}</td>` : ""}<td data-label="${escapeHtml(columnLabels.time)}">${escapeHtml(row.time || "—")}</td><td class="quote-record-comment-cell" data-label="备注"><div class="quote-record-detail">${comment.trim() ? `<button class="text-button quote-record-comment" type="button" data-quote-comment aria-label="${escapeHtml(commentLabel)}">${escapeHtml(comment)}</button>` : "—"}${row.amountChange ? `<small class="quote-record-amount-change">${escapeHtml(row.amountChange)}</small>` : ""}</div></td><td class="quote-record-action" data-label="操作">${action}</td></tr>`;
+      const rowClass = row.isSubmission ? "quote-record-submission" : row.isReturn ? "quote-record-return" : row.isAdjustment ? "quote-record-adjustment" : "";
+      return `<tr${rowClass ? ` class="${rowClass}"` : ""}><td data-label="版本">${escapeHtml(row.versionLabel)}</td><td data-label="处理环节">${escapeHtml(row.stage || "—")}</td><td data-label="处理人">${escapeHtml(row.reviewer || "—")}</td><td data-label="结果">${row.tone ? `<span class="tag ${row.tone}">${escapeHtml(row.result)}</span>` : escapeHtml(row.result)}</td><td data-label="时间">${escapeHtml(row.time || "—")}</td><td class="quote-record-comment-cell" data-label="备注"><div class="quote-record-detail">${comment.trim() ? `<button class="text-button quote-record-comment" type="button" data-quote-comment aria-label="${escapeHtml(commentLabel)}">${escapeHtml(comment)}</button>` : "—"}${row.amountChange ? `<small class="quote-record-amount-change">${escapeHtml(row.amountChange)}</small>` : ""}</div></td><td class="quote-record-action" data-label="操作">${action}</td></tr>`;
     }).join("")}</tbody></table></div>` : `<div class="empty compact">${escapeHtml(empty)}</div>`}</section>`;
 }
 
@@ -4146,19 +4279,21 @@ function quoteApprovalTimeline(quote, { showCurrentQuoteLink = false, adjustment
     commentLabel: "查看完整评审范围和前置条件"
   }) : "";
   const history = Array.isArray(quote.versionHistory) ? quote.versionHistory : [];
-  const rows = versionApprovalRows([...history, quote], quote.id, { showCurrentLink: showCurrentQuoteLink, fallbackStage: "报价审核", includeSubmission: true });
+  const rows = versionApprovalRows([...history, quote], quote.id, { showCurrentLink: showCurrentQuoteLink, fallbackStage: "报价审核" });
+  const versionsWithEvents = new Set(rows.map(row => row.versionId));
+  const archived = history.filter(version => version.canView !== false && !versionsWithEvents.has(version.id));
+  const archive = archived.length ? `<details class="contract-unreviewed-archive"><summary>其他历史报价文件（${archived.length}）</summary><ul class="list">${archived.map(version => `<li><span>${escapeHtml(version.versionLabel)}</span><button class="button small quote-record-file" type="button" data-quote-view="${escapeHtml(version.id)}">查看报价</button></li>`).join("")}</ul></details>` : "";
   const currentStage = approvalStageLabels[quote.currentApprovalStage];
   const pendingReviewer = quote.currentApprovalStage === "MANAGER" ? quote.pendingManager?.displayName : null;
   const previous = history.at(-1);
-  const pendingText = ["PENDING_MANAGER", "PENDING_VP"].includes(quote.status) && currentStage
+  const pendingText = ["PENDING_MANAGER", "PENDING_GENERAL_MANAGER", "PENDING_VP"].includes(quote.status) && currentStage
     ? `当前待${currentStage}${pendingReviewer ? `（${pendingReviewer}）` : ""}`
     : adjustment ? `${quote.versionLabel} 已免审生效，原审批记录保留在历史版本。`
     : quote.status === "APPROVED" ? "审批已全部完成" : ["MANAGER_RETURNED", "VP_RETURNED"].includes(quote.status) ? "审批已退回" : previous && ["MANAGER_RETURNED", "VP_RETURNED"].includes(previous.status) ? `上版 ${previous.versionLabel} 已退回；当前版本修改后可重新发送` : previous?.status === "APPROVED" ? `上版 ${previous.versionLabel} 已生效，当前为调价新版本` : "报价尚未发送审批";
   const tone = quote.status === "APPROVED" ? "green" : ["MANAGER_RETURNED", "VP_RETURNED"].includes(quote.status) ? "red" : "orange";
-  return `${researchPanel}${requirementPanel}${technicalPanel}${approvalRecordPanel({ status: quoteStatusLabel(quote), tone, current: pendingText, rows, showSubmittedTime: true,
+  return `${researchPanel}${requirementPanel}${technicalPanel}${approvalRecordPanel({ status: quoteStatusLabel(quote), tone, current: pendingText, rows,
     title: "审批与调价记录", commentLabel: "查看完整审批备注或调价原因",
-    columnLabels: { stage: "处理环节", reviewer: "处理人", result: "处理结果", time: "处理时间" },
-    actionAttribute: "data-quote-view", actionLabel: "查看报价", objectLabel: "报价单" })}`;
+    actionAttribute: "data-quote-view", actionLabel: "查看报价", objectLabel: "报价单" })}${archive}`;
 }
 
 let quoteCommentHint = null;
@@ -4204,9 +4339,9 @@ function quoteExportedFiles(quote) {
   return `<section class="detail-section"><div class="card-head"><h2>已导出 Word</h2></div><ul class="list">${files.map(file => `<li><div><strong>${escapeHtml(file.originalName)}</strong><small>${formatTime(file.createdAt)}</small></div><button class="button small" type="button" data-file-download="${escapeHtml(file.id)}">下载原文件</button></li>`).join("")}</ul></section>`;
 }
 
-function quotePaperContent(quote) {
-  if (quote.sourceKind !== "UPLOADED") return `${quoteReadonlyPaper(quote)}${quoteInlineAttachments(quote.attachments, quote.id)}`;
-  return quoteInlineAttachments(quote.attachments, quote.id, "报价单");
+function quotePaperContent(quote, options) {
+  if (quote.sourceKind !== "UPLOADED") return `${quoteReadonlyPaper(quote)}${quoteInlineAttachments(quote.attachments, quote.id, "附件", options)}`;
+  return quoteInlineAttachments(quote.attachments, quote.id, "报价单", options);
 }
 
 function quoteBindingPanel(binding) {
@@ -4297,7 +4432,7 @@ function selectedQuoteSurveyReview(reviews) {
 async function openUploadedQuoteSubmitDialog(quote, reviews) {
   const versionId = quote.id;
   const binding = (await api(`/api/quote-versions/${encodeURIComponent(versionId)}/binding-check`)).binding;
-  openDialog("发送审批", `<div class="quote-editor-shell quote-reference-layout">${quoteBindingPanel(binding)}${quotePaperContent(quote)}<div class="quote-system-panel"><div class="notice">发送后依次由研发部经理、综合部经理和副总经理审核。</div>${quoteSurveyReviewSelector(reviews, { allowQuoteDocument: true })}${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}</div></div>`, {
+  openDialog("发送审批", `<div class="quote-editor-shell record-detail-layout">${quoteBindingPanel(binding)}${quotePaperContent(quote)}<div class="quote-system-panel"><div class="notice">发送后依次由研发部经理、综合部经理和副总经理审核。</div>${quoteSurveyReviewSelector(reviews, { allowQuoteDocument: true })}${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}</div></div>`, {
     ...quotePreviewOptions(quote),
     extraWide: true,
     dialogClass: "quote-editor-dialog",
@@ -4431,14 +4566,20 @@ async function openUploadedQuoteEditor(versionId = null, preselectedCustomerId =
   }
 }
 
+function quoteProjectPanel(quote) {
+  const name = (quote.displayProject || quote.project)?.name;
+  if (!name) return "";
+  const submittedName = quote.submittedAt && quote.project?.name !== name ? quote.project?.name : null;
+  return `<div class="quote-view-meta"><div><span>关联项目</span><strong>${escapeHtml(name)}</strong>${submittedName ? `<small>送审时项目名称：${escapeHtml(submittedName)}</small>` : ""}</div></div>`;
+}
+
 async function openQuoteView(versionId) {
   const quote = await api(`/api/quote-versions/${versionId}`);
   const attachmentWritable = quote.status === "DRAFT" && ["PRESALES", "ADMIN"].includes(state.user.role);
   const binding = quote.sourceKind === "UPLOADED" && quote.status === "DRAFT" ? (await api(`/api/quote-versions/${encodeURIComponent(versionId)}/binding-check`)).binding : null;
   const review = quote.sourceKind === "UPLOADED" && quote.status !== "DRAFT" ? (await api(`/api/quote-versions/${encodeURIComponent(versionId)}/document-review`)).review : null;
   const amountWarning = review?.amountVerification === "UNRECOGNIZED" ? `<div class="notice warning">未能识别报价单的最终含税总额，金额未核对。</div>` : "";
-  const projectPanel = quote.project?.name ? `<div class="quote-view-meta"><div><span>关联项目</span><strong>${escapeHtml(quote.project.name)}</strong></div></div>` : "";
-  openDialog(quote.versionLabel ? `查看报价 · ${quote.versionLabel}` : "查看报价", `<div class="quote-editor-shell quote-reference-layout${quote.sourceKind === "UPLOADED" ? " has-uploaded-original" : ""}">${quoteBindingPanel(binding)}${amountWarning}${quotePaperContent(quote)}<div class="quote-system-panel">${projectPanel}${quoteHandoffSection(quote)}${quoteReturnUsageHelp(quote)}${quoteApprovalTimeline(quote)}${quote.sourceKind === "UPLOADED" ? "" : `${attachmentBlock({ title: quote.status === "DRAFT" ? "报价附件" : "审批附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id, writable: attachmentWritable })}`}</div></div>`, quotePreviewOptions(quote));
+  openDialog(quote.versionLabel ? `查看报价 · ${quote.versionLabel}` : "查看报价", `<div class="quote-editor-shell record-detail-layout">${quoteBindingPanel(binding)}${amountWarning}${quotePaperContent(quote, { matchContract: true })}<div class="quote-system-panel">${quoteProjectPanel(quote)}${quoteHandoffSection(quote)}${quoteReturnUsageHelp(quote)}${quoteApprovalTimeline(quote)}${quote.sourceKind === "UPLOADED" ? "" : `${attachmentBlock({ title: quote.status === "DRAFT" ? "报价附件" : "审批附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id, writable: attachmentWritable })}`}</div></div>`, { ...quotePreviewOptions(quote), dialogClass: "quote-editor-dialog document-reading-dialog" });
 }
 
 async function openApprovedQuoteRevisionDialog(versionId) {
@@ -4481,10 +4622,10 @@ async function openQuoteDecisionDialog(versionId) {
   let selectedDecision = "APPROVED";
   let commentInput;
   const comments = { APPROVED: "通过", REJECTED: "" };
-  openDialog("处理审批", `<div class="quote-editor-shell quote-reference-layout${quote.sourceKind === "UPLOADED" ? " has-uploaded-original" : ""}"><div class="quote-approval-summary"><strong>本次审批：${escapeHtml(quote.quoteNumber)} ${escapeHtml(quote.versionLabel)}</strong><span class="muted">以下为该版本的报价及审批记录</span></div>${amountWarning}${quotePaperContent(quote)}<div class="quote-system-panel">${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${quote.sourceKind === "UPLOADED" ? "" : attachmentBlock({ title: "审批附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id })}<section class="quote-decision-panel"><fieldset class="quote-decision-options"><legend>审批结果</legend><div class="quote-decision-choices"><label class="quote-decision-choice"><input type="radio" name="quote-decision" value="APPROVED" checked /><span>通过</span></label><label class="quote-decision-choice"><input type="radio" name="quote-decision" value="REJECTED" /><span>退回</span></label></div></fieldset><div class="field"><label id="quote-comment-label" for="quote-comment">审批备注</label><textarea id="quote-comment" rows="1" placeholder="可填写审批备注">通过</textarea></div></section></div></div>`, {
+  openDialog("处理审批", `<div class="quote-editor-shell record-detail-layout"><div class="quote-approval-summary"><strong>本次审批：${escapeHtml(quote.quoteNumber)} ${escapeHtml(quote.versionLabel)}</strong><span class="muted">以下为该版本的报价及审批记录</span></div>${amountWarning}${quotePaperContent(quote, { matchContract: true })}<div class="quote-system-panel">${quoteProjectPanel(quote)}${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${quote.sourceKind === "UPLOADED" ? "" : attachmentBlock({ title: "审批附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id })}<section class="quote-decision-panel"><fieldset class="quote-decision-options"><legend>审批结果</legend><div class="quote-decision-choices"><label class="quote-decision-choice"><input type="radio" name="quote-decision" value="APPROVED" checked /><span>通过</span></label><label class="quote-decision-choice"><input type="radio" name="quote-decision" value="REJECTED" /><span>退回</span></label></div></fieldset><div class="field"><label id="quote-comment-label" for="quote-comment">审批备注</label><textarea id="quote-comment" rows="1" placeholder="可填写审批备注">通过</textarea></div></section></div></div>`, {
     ...quotePreviewOptions(quote),
     extraWide: true,
-    dialogClass: "quote-editor-dialog quote-approval-dialog",
+    dialogClass: "quote-editor-dialog quote-approval-dialog document-reading-dialog",
     submitLabel: "确认审批",
     onSubmit: async () => {
       const comment = commentInput.value.trim();
@@ -4704,7 +4845,7 @@ async function openQuoteSubmitDialog(versionId) {
   const quote = await api(`/api/quote-versions/${versionId}`);
   const { items: reviews } = await api(`/api/customers/${encodeURIComponent(quote.customer.id)}/quote-survey-reviews?${new URLSearchParams({ projectId: quote.project.id })}`);
   if (quote.sourceKind === "UPLOADED") return openUploadedQuoteSubmitDialog(quote, reviews);
-  openDialog("发送审批", `<div class="quote-editor-shell quote-reference-layout">${quotePaperContent(quote)}<div class="quote-system-panel"><div class="notice warning">发送后依次由研发部经理、综合部经理和副总经理审核。审核中的报价和附件需退回后才能修改。</div>${quoteSurveyReviewSelector(reviews)}${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${attachmentBlock({ title: "报价附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id })}</div></div>`, {
+  openDialog("发送审批", `<div class="quote-editor-shell record-detail-layout">${quotePaperContent(quote)}<div class="quote-system-panel"><div class="notice warning">发送后依次由研发部经理、综合部经理和副总经理审核。审核中的报价和附件需退回后才能修改。</div>${quoteSurveyReviewSelector(reviews)}${quoteHandoffSection(quote)}${quoteApprovalTimeline(quote)}${attachmentBlock({ title: "报价附件", data: quote.attachments, targetType: "QUOTE_VERSION", targetId: quote.id })}</div></div>`, {
     ...quotePreviewOptions(quote),
     extraWide: true,
     dialogClass: "quote-editor-dialog",
@@ -4828,6 +4969,7 @@ document.addEventListener("click", async event => {
     return;
   }
   const action = event.target.closest("[data-action]")?.dataset.action;
+  if (action === "edit-external-links") { try { await openExternalLinksEditor(); } catch (error) { showToast(error.message); } return; }
   if (action === "return-customer-list") { await returnToCustomerList(); return; }
   if (action === "close-dialog") { await requestCloseDialog(); return; }
   if (action === "toggle-dialog-maximize") {

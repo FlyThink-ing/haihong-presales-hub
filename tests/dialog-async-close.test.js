@@ -12,7 +12,7 @@ function dialogFixture() {
   const error = { textContent: "" };
   const context = vm.createContext({
     document: { querySelector: selector => selector === "#dialog-submit" ? button : selector === "#dialog-error" ? error : null },
-    dialogRoot: { firstElementChild: null, innerHTML: "" }, escapeHtml: value => String(value), setTimeout() {},
+    dialogRoot: { firstElementChild: null, innerHTML: "", querySelector: () => null }, escapeHtml: value => String(value), setTimeout() {},
     initializeInlinePdfViewers() {}, closeDialog() { events.push("close"); },
     showToast(message) { events.push(message); }, confirmInApp: async () => false
   });

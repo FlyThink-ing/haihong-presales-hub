@@ -171,6 +171,8 @@ function requireQuoteVersionView(actor, version) {
 }
 
 function quoteSummaryView(version, submittedContent, sourceKind, pendingManager, approvals) {
+  const currentProject = { id: version.project_id, name: version.project_name };
+  const submittedProject = submittedContent?.project?.id ? submittedContent.project : currentProject;
   return {
     id: version.id,
     quoteId: version.quote_id,
@@ -184,7 +186,9 @@ function quoteSummaryView(version, submittedContent, sourceKind, pendingManager,
     pendingManagerIssue: version.status === QUOTE_STATUSES.PENDING_MANAGER && !pendingManager
       ? { code: "QUOTE_MANAGER_REQUIRED", message: "当前研发部经理配置无效或不唯一，待调整后才能处理一级审批。" }
       : null,
-    project: submittedContent?.project?.id ? submittedContent.project : { id: version.project_id, name: version.project_name },
+    project: submittedProject,
+    // A rename changes display only; an archived version attached to a different project keeps its own association.
+    displayProject: submittedProject.id === currentProject.id ? currentProject : submittedProject,
     subtotalTaxedCents: version.subtotal_taxed_cents,
     finalDiscountCents: version.final_discount_cents,
     submittedAt: version.submitted_at,
@@ -281,6 +285,7 @@ function versionView(db, versionId, actor = null, bundle = readVersionBundle(db,
     quoteNumber: summary.quoteNumber,
     customer: { id: version.customer_id, name: version.customer_name },
     project: summary.project,
+    displayProject: summary.displayProject,
     revision: version.revision,
     draftEtag: version.draft_etag,
     draftSavedAt: version.draft_saved_at,

@@ -49,8 +49,8 @@ test("连续调价完整保留各版人员时间原因金额，当前版本不�
     versionHistory: [approved, second] };
   const html = ui.quoteApprovalTimeline(current);
   assert.match(html, /审批与调价记录/);
-  for (const label of ["处理环节", "处理人", "处理结果", "处理时间", "研发部经理", "综合部经理", "副总经理"]) assert.ok(html.includes(label));
-  const rows = [...html.matchAll(/<tr(?: class="quote-record-adjustment")?>[\s\S]*?<\/tr>/g)].map(match => match[0]);
+  for (const label of ["处理环节", "处理人", "结果", "时间", "研发部经理", "综合部经理", "副总经理"]) assert.ok(html.includes(label));
+  const rows = [...html.matchAll(/<tr(?: class="[^"]*")?>[\s\S]*?<\/tr>/g)].map(match => match[0]);
   const discountRow = rows.find(row => row.includes('data-quote-view="v2"'));
   assert.ok(discountRow.includes("价格调整"));
   assert.ok(discountRow.includes("虚构调价人"));
@@ -64,7 +64,7 @@ test("连续调价完整保留各版人员时间原因金额，当前版本不�
   assert.ok(currentRow.includes(`${ui.formatMoney(1_600_000)} → ${ui.formatMoney(1_800_000)}`));
   assert.ok(currentRow.includes("当前版本"));
   assert.doesNotMatch(currentRow, /data-quote-view=/);
-  assert.equal(rows.filter(row => row.includes('data-quote-view="v1"')).length, 3);
+  assert.equal(rows.filter(row => row.includes('data-quote-view="v1"')).length, 1);
   assert.doesNotMatch(html, /<测试>/);
 });
 

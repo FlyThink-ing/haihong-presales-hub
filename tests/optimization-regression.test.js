@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createApp } from "../server/app.js";
+import { updateProject } from "../server/customer-activity-service.js";
 import { createCustomer, listCustomers } from "../server/customer-service.js";
 import { getCoreCustomerWorkspace, getCustomerWorkspace } from "../server/customer-workspace-service.js";
 import { CUSTOMER_STATUSES } from "../server/domain.js";
-import { createQuote, getQuoteVersion, listCustomerQuoteSummaries } from "../server/quote-service.js";
+import { createQuote, decideQuote, getQuoteVersion, listCustomerQuoteSummaries, listQuotes } from "../server/quote-service.js";
 import { submitDemoQuote } from "../scripts/demo-survey-review.js";
 import { addCustomerAndProject, sampleQuoteInput, setupBase } from "./test-utils.js";
 
@@ -44,7 +45,7 @@ test("customer workspaces use batched summaries without changing quote fields or
   const drafts = Array.from({ length: 10 }, (_, i) => createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, String(i))));
   submitDemoQuote(db, salesA, drafts[0].id);
   const keys = ["id", "quoteId", "quoteNumber", "versionLabel", "isCurrent", "status", "currentApprovalStage", "sourceKind",
-    "pendingManager", "pendingManagerIssue", "project", "subtotalTaxedCents", "finalDiscountCents", "submittedAt", "submittedBy", "createdAt", "approvals"];
+    "pendingManager", "pendingManagerIssue", "project", "displayProject", "subtotalTaxedCents", "finalDiscountCents", "submittedAt", "submittedBy", "createdAt", "approvals"];
   const expected = db.prepare(`
     SELECT qv.id FROM quote_versions qv JOIN quotes q ON q.id = qv.quote_id
     WHERE q.customer_id = ? ORDER BY q.created_at DESC, qv.revision DESC
@@ -60,4 +61,25 @@ test("customer workspaces use batched summaries without changing quote fields or
   assert.deepEqual(getCoreCustomerWorkspace(db, salesA, customer.id).quotes, expected);
   assert.deepEqual(getCustomerWorkspace(db, salesA, customer.id).quotes, expected);
   assert.throws(() => listCustomerQuoteSummaries(db, salesOther, customer.id), { status: 404, code: "QUOTE_VERSION_NOT_FOUND" });
+});
+
+test("project rename updates current quote labels without rewriting approved snapshots", t => {
+  const { db, salesA, salesOther, manager, generalManager, vp } = setupBase();
+  t.after(() => db.close());
+  const { customer, project } = addCustomerAndProject(db, salesA, "项目更名");
+  const draft = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "draft"));
+  const quote = createQuote(db, salesA, sampleQuoteInput(customer.id, project.id, "approved"));
+  submitDemoQuote(db, salesA, quote.id);
+  for (const actor of [manager, generalManager, vp]) decideQuote(db, actor, quote.id, { decision: "APPROVED", comment: "虚构审批" });
+  const snapshot = db.prepare("SELECT snapshot_json, snapshot_hash, status FROM quote_versions WHERE id = ?");
+  const before = snapshot.get(quote.id);
+  assert.equal(JSON.parse(before.snapshot_json).project.name, project.name);
+  const renamed = updateProject(db, salesA, project.id, { name: "虚构项目改名后" });
+  assert.deepEqual(snapshot.get(quote.id), before);
+  for (const result of [listQuotes(db, salesA), listCustomerQuoteSummaries(db, salesA, customer.id), [getQuoteVersion(db, salesA, quote.id), getQuoteVersion(db, salesA, draft.id)]]) {
+    assert.deepEqual(result.find(row => row.id === quote.id).displayProject, { id: project.id, name: renamed.name });
+    assert.equal(result.find(row => row.id === quote.id).project.name, project.name);
+    assert.equal(result.find(row => row.id === draft.id).project.name, renamed.name);
+  }
+  assert.throws(() => getQuoteVersion(db, salesOther, quote.id), { status: 404, code: "QUOTE_VERSION_NOT_FOUND" });
 });

@@ -72,7 +72,7 @@ test("客户列表按原型呈现登记日期筛选并保留独立档案入口",
   assert.match(customerList, /class="customer-registration-range" role="group" aria-label="登记时间范围"/);
   assert.match(customerList, /class="card customer-prototype-filter"/);
   assert.match(customerList, /customer-prototype-chips[\s\S]*?relation\("", "全部客户", allStageCount\)/);
-  assert.match(customerList, /<th>合作关系 \/ 项目概况<\/th>/);
+  assert.match(customerList, /<th class="customer-project-column-heading">合作关系 \/ 项目概况<\/th>/);
   assert.match(customerList, /class="text-button customer-name-link"[^>]*data-customer-open=/);
   assert.match(customerList, /<th>查看客户档案<\/th>/);
   assert.match(customerFieldRendering().customerFormFields("customer-new", {}, [], ""), /for="customer-new-relationship">合作关系/);

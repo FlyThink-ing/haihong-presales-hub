@@ -41,7 +41,7 @@ function reviewView(db, row) {
 
 export function listSurveyReviews(db, actor, recordId) {
   const record = getSurveyRecord(db, actor, recordId);
-  return db.prepare(`SELECT *, ? AS customer_id FROM survey_feasibility_reviews WHERE survey_record_id = ? ORDER BY submitted_at DESC, id DESC`)
+  return db.prepare(`SELECT *, ? AS customer_id FROM survey_feasibility_reviews WHERE survey_record_id = ? ORDER BY submitted_at DESC, rowid DESC`)
     .all(record.customer.id, recordId).map(row => reviewView(db, row));
 }
 
@@ -80,6 +80,9 @@ export function getSurveyReview(db, actor, id) {
   const review = requireSurveyReviewAccess(db, actor, id);
   return {
     ...reviewView(db, review),
+    submissionNumber: db.prepare(`SELECT COUNT(*) AS n FROM survey_feasibility_reviews
+      WHERE survey_record_id = ? AND (submitted_at < ? OR (submitted_at = ? AND rowid <= (SELECT rowid FROM survey_feasibility_reviews WHERE id = ?)))`)
+      .get(review.survey_record_id, review.submitted_at, review.submitted_at, id).n,
     canDecide: canDecideSurveyReview(db, actor, review),
     attachments: listAttachmentSnapshot(db, actor, SNAPSHOT_KIND, id)
   };

@@ -197,9 +197,16 @@ test("跟进汇总按中国日期筛选，合计、分页与客户转让均按�
     assert.equal(admin.body.items[0].recordedBy.displayName, f.salesB.displayName);
 
     assert.deepEqual(recordIds((await summary(f.salesA)).body), [laterRegistration.id, firstDay.id]);
-    assert.deepEqual(recordIds((await summary(f.manager)).body), [lastDay.id, laterRegistration.id, firstDay.id]);
-    assert.deepEqual(recordIds((await summary(f.generalManager)).body), []);
-    assert.equal((await summary(f.vp)).status, 403);
+    assert.deepEqual(recordIds((await summary(f.salesB)).body), [lastDay.id]);
+    assert.deepEqual(recordIds((await summary(f.salesOther)).body), [outsideTeam.id]);
+    for (const actor of [f.manager, f.generalManager, f.vp]) {
+      const report = await summary(actor);
+      assert.equal(report.status, 200);
+      assert.deepEqual(recordIds(report.body), recordIds(admin.body));
+      assert.equal(report.body.customerCount, 3);
+    }
+    assert.equal((await summary(f.salesB, { customer: "北岸", keyword: "接口" })).body.recordCount, 0);
+    assert.equal((await api.request(f.vp, `/api/customers/${own.id}/followups`)).status, 404, "汇总不扩大客户档案的跟进权限");
     const archive = (await api.request(f.salesA, `/api/customers/${own.id}/core-workspace`)).body;
     assert.deepEqual(archive.followups.filter(item => item.occurredOn === "2026-11-16").map(item => item.id), [laterRegistration.id, firstDay.id]);
     assert.deepEqual(recordIds((await summary(f.admin, { customer: "北岸", method: "ONLINE", keyword: "50%" })).body), [firstDay.id]);
@@ -220,7 +227,7 @@ test("跟进汇总按中国日期筛选，合计、分页与客户转让均按�
     const transfer = await api.request(f.admin, `/api/customers/${own.id}/transfer`, "POST", { newOwnerId: f.salesOther.id, reason: "测试跨团队转让" });
     assert.equal(transfer.status, 200);
     assert.equal((await summary(f.salesA)).body.recordCount, 0);
-    assert.deepEqual(recordIds((await summary(f.manager)).body), [lastDay.id]);
+    assert.equal((await summary(f.manager)).body.recordCount, 34);
     assert.equal((await summary(f.salesOther)).body.recordCount, 33);
   } finally {
     await api.close();

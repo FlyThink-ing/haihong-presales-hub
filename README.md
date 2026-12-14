@@ -58,7 +58,7 @@ Windows PowerShell 中若 `npm.ps1` 受执行策略限制，将命令中的 `npm
 采用 **Node.js + Express + SQLite** 单实例部署，前端使用原生 JavaScript，由同一应用提供页面，无需单独构建。仓库提供 Linux systemd 与 Nginx 配置示例。
 
 - **首次部署**：按[部署交接文档](docs/external-deployment-handoff-zh-CN.md)配置生产数据目录、运行账号、HTTPS 和每日备份。
-- **更新已有实例**：先完成数据库与附件同批备份，再整体更新代码及依赖；迁移、核验和回退步骤见[升级说明](docs/external-deployment-handoff-zh-CN.md#14-v100-升级说明)。
+- **更新已有实例**：先完成数据库与附件同批备份，再整体更新代码及依赖；迁移、核验和回退步骤见[升级说明](docs/external-deployment-handoff-zh-CN.md#15-v101-升级说明)。
 - **Office 原件查看**：Word / Excel 默认提供内容预览；需要查看原始分页与版式时，可按部署文档接入自托管 ONLYOFFICE Docs。
 
 本地默认数据位于 `data/`，业务文件位于 `storage/`，备份位于 `backups/`；生产环境通过 `.env` 指定独立持久目录。真实配置、业务数据库和附件均不进入代码仓库。
@@ -80,6 +80,10 @@ docs/     业务规则、部署交接及开发说明
 ```
 
 正式应用从 `server/index.js` 启动，页面位于 `web/`。[早期参考原型](docs/legacy-prototype/index.html) 已单独归档，可直接在浏览器中打开，不参与正式运行或部署。
+
+## 版本管理
+
+每次交付项目更新时，按语义化版本同步更新 `package.json`、`package-lock.json` 和 [更新记录](CHANGELOG.md)。验证通过后，将 `vX.Y.Z` 标签打在对应的发布提交上；不移动已发布的标签。部署时同时记录标签与完整提交 SHA。
 
 ## 文档
 

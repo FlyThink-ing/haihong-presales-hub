@@ -12,6 +12,7 @@ test("子弹窗关闭后恢复同一个父弹窗、输入和滚动位置", () =>
   const parentFocus = { isConnected: true, focusCalls: 0, focus() { this.focusCalls += 1; } };
   const dialogRoot = {
     firstElementChild: null,
+    querySelector() { return null; },
     set innerHTML(html) {
       const listeners = new Map();
       this.firstElementChild = {
