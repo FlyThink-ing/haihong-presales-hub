@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { changeOwnPassword, changeUserManager, createUser, getSession, login, logout, resetUserPassword, setUserActive, updateOwnProfile } from "./auth-service.js";
 import { createCustomer, deleteCustomer, getCustomer, getCustomerDashboardCounts, listCustomers, setCustomerStar, supplementCustomerRegisteredOn, transferCustomer, updateCustomer, updateCustomerMapPoint } from "./customer-service.js";
-import { createContact, createFollowup, createProject, listContacts, listFollowups, listProjects, summarizeFollowups, updateContact, updateFollowup, updateProject } from "./customer-activity-service.js";
+import { correctFollowupDate, createContact, createFollowup, createProject, listContacts, listFollowupRevisions, listFollowups, listProjects, summarizeFollowups, updateContact, updateFollowup, updateProject } from "./customer-activity-service.js";
 import { getCoreCustomerWorkspace, getCustomerWorkspace } from "./customer-workspace-service.js";
 import { createCustomerDictionaryOption, deleteCustomerDictionaryOption, listCustomerDictionaryCandidates, listCustomerDictionaryOptions, updateCustomerDictionaryOption } from "./customer-dictionary-service.js";
 import { archiveContractFile, confirmSignedContractCustomerStatus, createContractDraft, generateContractDocument, getContract, getContractFileDownload, listContracts, preflightContract, updateContractDraft, updateSigningNotes, voidContract } from "./contract-service.js";
@@ -48,7 +48,7 @@ const pdfJsRoot = fileURLToPath(new URL("../node_modules/pdfjs-dist", import.met
 const COOKIE_NAME = "hh_session";
 const excelUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: FILE_LIMITS.SOURCE_XLSX, files: 1, fields: 4 } });
 const contractUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: FILE_LIMITS.CONTRACT_TEMPLATE_DOCX, files: 1, fields: 20 } });
-const attachmentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_FORMAT_LIMITS.fileBytes, files: 1, fields: 10 } });
+const attachmentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_FORMAT_LIMITS.fileBytes, files: 1, fields: 12 } });
 const surveyRecordUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_FORMAT_LIMITS.fileBytes, files: SURVEY_RECORD_UPLOAD_LIMITS.files, fields: 8 } });
 const templateUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_FORMAT_LIMITS.fileBytes, files: 1, fields: 8 } });
 
@@ -236,7 +236,7 @@ export function createApp({ db, config, logger = console }) {
   app.use("/api", (req, _res, next) => {
     const allowed = (req.method === "GET" && req.path === "/auth/session") ||
       (req.method === "POST" && ["/auth/change-password", "/auth/logout"].includes(req.path));
-    if (req.user.mustChangePassword && !allowed) return next(new AppError(403, "PASSWORD_CHANGE_REQUIRED", "密码已重置，请先修改本人密码再访问业务数据"));
+    if (req.user.mustChangePassword && !allowed) return next(new AppError(403, "PASSWORD_CHANGE_REQUIRED", "请先修改临时密码再访问业务数据"));
     next();
   });
 
@@ -300,7 +300,7 @@ export function createApp({ db, config, logger = console }) {
   });
   app.post("/api/users", (req, res, next) => {
     if (req.user.role !== ROLES.ADMIN) return next(new AppError(403, "USER_ADMIN_FORBIDDEN", "仅管理员可以维护用户"));
-    res.status(201).json(createUser(db, req.body, req.user.id));
+    res.status(201).json(createUser(db, req.body, req.user.id, { mustChangePassword: true }));
   });
   app.patch("/api/users/:id/status", (req, res) => res.json(setUserActive(db, req.user, req.params.id, req.body.active)));
   app.post("/api/users/:id/reset-password", (req, res) => res.json(resetUserPassword(db, req.user, req.params.id, req.body.newPassword)));
@@ -430,6 +430,9 @@ export function createApp({ db, config, logger = console }) {
   app.get("/api/customers/:id/followups", (req, res) => res.json({ items: listFollowups(db, req.user, req.params.id, { basic: config.launchProfile === "CORE" }) }));
   app.post("/api/customers/:id/followups/export-docx", async (req, res) => res.status(201).json(await exportCustomerFollowupsDocx(db, config, req.user, req.params.id)));
   app.post("/api/customers/:id/followups", (req, res) => res.status(201).json(createFollowup(db, req.user, req.params.id, req.body, { basic: config.launchProfile === "CORE" })));
+  app.patch("/api/customers/:id/followups/:followupId", (req, res) => res.json(updateFollowup(db, req.user, req.params.followupId, req.body, { customerId: req.params.id, basic: config.launchProfile === "CORE" })));
+  app.patch("/api/customers/:id/followups/:followupId/date", (req, res) => res.json(correctFollowupDate(db, req.user, req.params.id, req.params.followupId, req.body)));
+  app.get("/api/customers/:id/followups/:followupId/revisions", (req, res) => res.set("Cache-Control", "private, no-store").json({ items: listFollowupRevisions(db, req.user, req.params.id, req.params.followupId) }));
   app.patch("/api/followups/:id", (req, res) => res.json(updateFollowup(db, req.user, req.params.id, req.body)));
 
   app.get("/api/attachments", (req, res) => {

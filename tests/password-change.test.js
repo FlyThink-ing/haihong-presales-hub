@@ -74,6 +74,49 @@ test("重置后四角色临时会话不能访问业务/下载，改密轮换全�
   }
 });
 
+test("管理员新建的账号首次登录必须改密，现有账号不受影响", async t => {
+  const db = createDatabase(":memory:");
+  const adminPassword = password();
+  const admin = createUser(db, { username: "virtual-admin", displayName: "虚构管理员", role: "ADMIN", password: adminPassword });
+  const server = createApp({ db, config: { sessionHours: 1, secureCookie: false } }).listen(0, "127.0.0.1");
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  await new Promise(resolve => server.once("listening", resolve));
+  async function call(route, body, session) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", ...(session && { cookie: session.cookie, "x-csrf-token": session.data.csrfToken }) },
+      body: JSON.stringify(body)
+    });
+    return { status: response.status, data: await response.json(), cookie: response.headers.get("set-cookie")?.split(";")[0] };
+  }
+  const signIn = (username, password) => call("/api/auth/login", { username, password });
+  const adminSession = await signIn(admin.username, adminPassword);
+  assert.equal(adminSession.data.user.mustChangePassword, false);
+  let managerId;
+  for (const [role, positionCode] of [["MANAGER", "GENERAL_MANAGER"], ["MANAGER", "RND_MANAGER"], ["PRESALES"], ["VP"], ["ADMIN"]]) {
+    const initial = password();
+    const username = `virtual-${randomUUID()}`;
+    const created = await call("/api/users", { username, displayName: "虚构账号", role, positionCode, managerId: role === "PRESALES" ? managerId : undefined, password: initial, mustChangePassword: false }, adminSession);
+    assert.equal(created.status, 201);
+    assert.equal(created.data.mustChangePassword, true);
+    if (positionCode === "GENERAL_MANAGER") managerId = created.data.id;
+    const temporary = await signIn(username, initial);
+    assert.equal(temporary.status, 200);
+    assert.equal(temporary.data.user.mustChangePassword, true);
+    const read = await call("/api/customers", undefined, temporary);
+    assert.equal(read.status, 403);
+    assert.equal(read.data.error.code, "PASSWORD_CHANGE_REQUIRED");
+    const nextPassword = password();
+    const changed = await call("/api/auth/change-password", { currentPassword: initial, newPassword: nextPassword }, temporary);
+    assert.equal(changed.status, 200);
+    assert.equal(changed.data.user.mustChangePassword, false);
+    assert.equal((await call("/api/customers", undefined, changed)).status, 200);
+    assert.equal((await signIn(username, initial)).status, 401);
+    assert.equal((await signIn(username, nextPassword)).data.user.mustChangePassword, false);
+  }
+  assert.equal((await call("/api/auth/session", undefined, adminSession)).data.user.mustChangePassword, false);
+});
+
 test("旧数据库增加强制改密标记且默认保留已有账号正常登录，迁移可重复执行", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "hh-password-migration-"));
   const filename = path.join(root, "virtual.db");

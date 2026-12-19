@@ -1,6 +1,6 @@
 import path from "node:path";
 import { Readable } from "node:stream";
-import { createInflateRaw } from "node:zlib";
+import { createInflateRaw, inflateRawSync } from "node:zlib";
 import JSZip from "jszip";
 import { AppError, assert } from "./domain.js";
 
@@ -24,6 +24,7 @@ const ACTIVE_TYPE = /macroenabled|vbaproject|vba\.data|activex|oleobject|javascr
 const TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types";
 const RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships";
 const OFFICE_REL = /^(?:http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships|http:\/\/purl\.oclc\.org\/ooxml\/officeDocument\/relationships)\/officeDocument$/;
+
 
 function reject(code = "ATTACHMENT_FORMAT_INVALID", message = "文件内容与所选格式不匹配") {
   throw new AppError(415, code, message);
@@ -52,7 +53,7 @@ function readExtra(buffer, start, length, name) {
   }
 }
 
-function inspectZip(buffer) {
+function inspectZip(buffer, allowTemplateDirectories) {
   check(buffer.length >= 22 && buffer.readUInt32LE(0) === 0x04034b50, "ATTACHMENT_SIGNATURE_INVALID");
   let end = -1;
   for (let offset = buffer.length - 22; offset >= Math.max(0, buffer.length - 65557); offset--) {
@@ -66,6 +67,7 @@ function inspectZip(buffer) {
   check(count > 0 && count <= ATTACHMENT_FORMAT_LIMITS.zipEntries, "ATTACHMENT_ZIP_BUDGET", "Office 文件归档条目超出限制");
   const entries = new Map();
   const seenNames = new Set();
+  const legacyDirectories = new Set();
   const ranges = [];
   let expandedBytes = 0;
   let offset = centralStart;
@@ -73,6 +75,7 @@ function inspectZip(buffer) {
     check(offset + 46 <= end && buffer.readUInt32LE(offset) === 0x02014b50, "ATTACHMENT_ZIP_INVALID");
     const flags = buffer.readUInt16LE(offset + 8);
     const method = buffer.readUInt16LE(offset + 10);
+    const crc = buffer.readUInt32LE(offset + 16);
     const compressed = buffer.readUInt32LE(offset + 20);
     const expanded = buffer.readUInt32LE(offset + 24);
     const nameLength = buffer.readUInt16LE(offset + 28);
@@ -82,9 +85,21 @@ function inspectZip(buffer) {
     check(offset + 46 + nameLength + extraLength + commentLength <= end && nameLength > 0, "ATTACHMENT_ZIP_INVALID");
     const nameBytes = buffer.subarray(offset + 46, offset + 46 + nameLength);
     const name = nameBytes.toString("utf8");
-    check(!name.includes("\ufffd") && !seenNames.has(name.toLowerCase()), "ATTACHMENT_ZIP_INVALID");
-    safePartName(name);
-    seenNames.add(name.toLowerCase());
+    // Normalize only folder markers for comparison. Never rewrite a file part or the stored archive.
+    const directory = name.endsWith("/");
+    const checkedName = allowTemplateDirectories && directory ? name.replaceAll("\\", "/") : name;
+    const nameKey = checkedName.toLowerCase();
+    check(!name.includes("\ufffd") && !seenNames.has(nameKey), "ATTACHMENT_ZIP_INVALID", "Office 文件内部路径重复或编码无效");
+    safePartName(checkedName);
+    seenNames.add(nameKey);
+    if (directory) {
+      check(expanded === 0 && crc === 0 && (allowTemplateDirectories || compressed === 0),
+        "ATTACHMENT_ZIP_INVALID", "Office 文件的目录条目包含异常数据");
+      if (checkedName !== name) {
+        check(!checkedName.includes("//"), "ATTACHMENT_ZIP_INVALID", "Office 文件包含无效归档路径");
+        legacyDirectories.add(checkedName);
+      }
+    }
     check((flags & (1 | 64 | 8192)) === 0 && [0, 8].includes(method) && buffer.readUInt16LE(offset + 34) === 0, "ATTACHMENT_ZIP_INVALID", "不接受加密或不支持的 Office 压缩格式");
     check(((buffer.readUInt32LE(offset + 38) >>> 16) & 0xf000) !== 0xa000, "ATTACHMENT_ZIP_INVALID");
     expandedBytes += expanded;
@@ -101,12 +116,23 @@ function inspectZip(buffer) {
     readExtra(buffer, local + 30 + localNameLength, localExtraLength, name);
     readExtra(buffer, offset + 46 + nameLength, extraLength, name);
     ranges.push([local, payload + compressed]);
-    entries.set(name, { expanded, compressed, payload, method, crc: buffer.readUInt32LE(offset + 16), directory: name.endsWith("/") });
+    entries.set(name, { expanded, compressed, payload, method, crc, directory });
     offset += 46 + nameLength + extraLength + commentLength;
   }
   check(offset === end, "ATTACHMENT_ZIP_INVALID");
   ranges.sort((a, b) => a[0] - b[0]);
   check(ranges[0][0] === 0 && ranges.every((range, index) => index === 0 || range[0] >= ranges[index - 1][1]), "ATTACHMENT_ZIP_INVALID");
+  if (legacyDirectories.size) {
+    // In sorted order a redundant marker must precede a real part under that prefix.
+    const names = [...entries.keys()].filter(name => !entries.get(name).directory);
+    names.push(...legacyDirectories);
+    let nextPart = "";
+    for (const name of names.sort().reverse()) {
+      if (legacyDirectories.has(name)) {
+        check(nextPart.startsWith(name), "ATTACHMENT_ZIP_INVALID", "Office 文件中的旧式目录缺少对应文件");
+      } else nextPart = name;
+    }
+  }
   return entries;
 }
 
@@ -226,8 +252,8 @@ function readEntry(buffer, declared, budget, structure) {
   });
 }
 
-async function validateOffice(buffer, format) {
-  const entries = inspectZip(buffer);
+async function validateOffice(buffer, format, allowTemplateDirectories) {
+  const entries = inspectZip(buffer, allowTemplateDirectories);
   const structures = ["[Content_Types].xml", ...[...entries.keys()].filter(name => name.endsWith(".rels")), format.main];
   check(entries.has("_rels/.rels") && new Set(structures).size === structures.length, "ATTACHMENT_OFFICE_STRUCTURE");
   let structureBytes = 0;
@@ -243,7 +269,19 @@ async function validateOffice(buffer, format) {
   const structureContents = new Map();
   const structureNames = new Set(structures);
   for (const [name, entry] of entries) {
-    if (entry.directory) { check(entry.expanded === 0 && entry.compressed === 0, "ATTACHMENT_ZIP_INVALID"); continue; }
+    if (entry.directory) {
+      if (entry.method === 8) {
+        const data = buffer.subarray(entry.payload, entry.payload + entry.compressed);
+        // Even an empty DEFLATE stream has bytes. Reject hidden output and trailing data.
+        try {
+          const result = inflateRawSync(data, { maxOutputLength: 1, info: true });
+          check(result.buffer.length === 0 && result.engine.bytesWritten === data.length, "ATTACHMENT_ZIP_INVALID");
+        } catch {
+          reject("ATTACHMENT_ZIP_INVALID", "Office 文件的压缩目录损坏或包含异常数据");
+        }
+      }
+      continue;
+    }
     const file = zip.file(name);
     check(file && (!file.unsafeOriginalName || file.unsafeOriginalName === name), "ATTACHMENT_ZIP_INVALID");
     const content = await readEntry(buffer, entry, budget, structureNames.has(name));
@@ -324,7 +362,7 @@ function validateRaster(buffer, extension) {
 }
 
 // This checks format and bounded package structure, not malware or document business validity.
-export async function validateAttachmentFormat(file) {
+export async function validateAttachmentFormat(file, { allowTemplateDirectories = false } = {}) {
   assert(file && Buffer.isBuffer(file.buffer), 400, "ATTACHMENT_FILE_REQUIRED", "请选择一个附件");
   assert(file.buffer.length > 0 && file.buffer.length <= ATTACHMENT_FORMAT_LIMITS.fileBytes, 413, "ATTACHMENT_SIZE_INVALID", "附件大小必须在 1 字节至 20 MB 之间");
   const filename = String(file.originalname || "");
@@ -336,7 +374,7 @@ export async function validateAttachmentFormat(file) {
   if (OFFICE[extension]) acceptedMimes.push("application/zip");
   check(acceptedMimes.includes(String(file.mimetype || "").toLowerCase()), "ATTACHMENT_MIME_INVALID", "附件 MIME 类型与扩展名不匹配");
   try {
-    if (OFFICE[extension]) await validateOffice(file.buffer, format);
+    if (OFFICE[extension]) await validateOffice(file.buffer, format, allowTemplateDirectories);
     else if (extension === ".pdf") {
       check(/^%PDF-(?:1\.[0-7]|2\.0)(?:\r|\n)/.test(file.buffer.subarray(0, 16).toString("ascii")) && /%%EOF[\t\r\n ]*$/.test(file.buffer.subarray(-1024).toString("ascii")), "ATTACHMENT_SIGNATURE_INVALID");
     } else validateRaster(file.buffer, extension);

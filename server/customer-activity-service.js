@@ -128,6 +128,7 @@ function followupSummary(row) {
     occurredPrecision: row.occurred_precision,
     content: row.content,
     nextAction: row.next_action,
+    hasRevisions: Boolean(row.has_revisions),
     project: row.project_id ? { id: row.project_id, name: row.project_name } : null,
     followupScope: row.followup_scope || null,
     recordedBy: { id: row.recorded_by, displayName: row.recorder_name }
@@ -156,7 +157,8 @@ const FOLLOWUP_DATE = "CASE WHEN f.occurred_precision = 'DAY' THEN f.occurred_at
 const FOLLOWUP_ORDER = "occurred_on DESC, f.created_at DESC, f.rowid DESC";
 const FOLLOWUP_PAGE_SIZE = 30;
 const FOLLOWUP_SELECT = `
-  SELECT f.*, ${FOLLOWUP_DATE} AS occurred_on, p.name AS project_name, ct.name AS contact_name, u.display_name AS recorder_name,
+  SELECT f.*, ${FOLLOWUP_DATE} AS occurred_on,
+    EXISTS (SELECT 1 FROM followup_revisions r WHERE r.followup_id = f.id) AS has_revisions, p.name AS project_name, ct.name AS contact_name, u.display_name AS recorder_name,
     s.source_sha256, s.sheet_name, s.cell_reference, s.paragraph_number, s.raw_date, s.raw_method, s.raw_text, s.import_job_id, s.operated_by, s.imported_at
   FROM followups f
   LEFT JOIN projects p ON p.id = f.project_id
@@ -300,38 +302,85 @@ export function createHistoricalFollowup(db, actor, customerId, entry) {
   return id;
 }
 
-export function updateFollowup(db, actor, followupId, input) {
-  const current = db.prepare(`SELECT * FROM followups WHERE id = ?`).get(followupId);
-  if (!current) throw new AppError(404, "FOLLOWUP_NOT_FOUND", "跟进记录不存在或当前账号无权访问");
-  requireCustomerWrite(db, actor, current.customer_id);
-  assert(input?.changeReason?.trim(), 400, "FOLLOWUP_CHANGE_REASON_REQUIRED", "修改历史跟进必须填写纠正原因");
-  const merged = {
-    projectId: input.projectId === undefined ? current.project_id : input.projectId,
-    followupScope: input.followupScope === undefined ? (input.projectId === undefined || (input.projectId || null) === current.project_id ? current.followup_scope : input.projectId ? "PROJECT" : null) : input.followupScope,
-    contactId: input.contactId === undefined ? current.contact_id : input.contactId,
-    method: input.method ?? current.method,
-    occurredAt: input.occurredAt ?? current.occurred_at,
-    participants: input.participants ?? JSON.parse(current.participants_json || "[]"),
-    content: input.content ?? current.content,
-    customerFeedback: input.customerFeedback ?? current.customer_feedback,
-    nextAction: input.nextAction ?? current.next_action
-  };
-  assert(FOLLOWUP_METHODS.includes(merged.method), 400, "FOLLOWUP_METHOD_INVALID", "跟进方式无效");
-  assert(input.occurredPrecision === undefined || input.occurredPrecision === current.occurred_precision, 400, "FOLLOWUP_PRECISION_LOCKED", "纠正记录不能把日精度变成推测的拜访时刻");
-  assert(current.occurred_precision === "DAY" ? validCalendarDay(merged.occurredAt) : merged.occurredAt && !Number.isNaN(Date.parse(merged.occurredAt)), 400, "FOLLOWUP_TIME_INVALID", "跟进日期/时间无效，历史日精度只能填写年月日");
-  assert(merged.content?.trim() && (current.is_historical || !current.next_action.trim() || merged.nextAction?.trim()), 400, "FOLLOWUP_FIELD_REQUIRED", "沟通内容和下一步行动不能为空");
-  validateFollowupScope(merged.followupScope, merged.projectId);
-  validateLinks(db, current.customer_id, merged);
-  if (merged.followupScope === "PROJECT" && merged.projectId !== current.project_id) requireActiveFollowupProject(db, current.customer_id, merged.projectId);
-  const timestamp = nowIso();
-  db.transaction(() => {
-    db.prepare(`INSERT INTO followup_revisions (id, followup_id, before_json, changed_by, reason, changed_at) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(randomUUID(), followupId, JSON.stringify(current), actor.id, input.changeReason.trim(), timestamp);
-    db.prepare(`
-      UPDATE followups SET project_id = ?, followup_scope = ?, contact_id = ?, method = ?, occurred_at = ?, participants_json = ?, content = ?, customer_feedback = ?, next_action = ?, updated_at = ?
-      WHERE id = ?
-    `).run(merged.projectId || null, merged.followupScope || null, merged.contactId || null, merged.method, current.occurred_precision === "DAY" ? merged.occurredAt : new Date(merged.occurredAt).toISOString(), JSON.stringify(merged.participants), merged.content.trim(), merged.customerFeedback || null, (merged.nextAction || "").trim(), timestamp, followupId);
-    audit(db, { actorId: actor.id, action: "FOLLOWUP_UPDATED", entityType: "FOLLOWUP", entityId: followupId, summary: { customerId: current.customer_id, reason: input.changeReason.trim() } });
+function getFollowupForCustomer(db, actor, followupId, customerId) {
+  const row = db.prepare(FOLLOWUP_SELECT + " WHERE f.id = ?").get(followupId);
+  assert(row && (customerId === undefined || row.customer_id === customerId), 404, "FOLLOWUP_NOT_FOUND", "跟进记录不存在或当前账号无权访问");
+  requireCustomerAccess(db, actor, row.customer_id);
+  return row;
+}
+
+function validateFollowupEdit(input, allowed) {
+  assert(input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).every(key => allowed.includes(key)),
+    400, "FOLLOWUP_FIELDS_LOCKED", "此操作不能修改客户、关联项目或其他已锁定字段");
+}
+
+function recordFollowupRevision(db, actor, current, reason, changedAt, changes) {
+  // Store the existing business columns, not joined source data.
+  const before = db.prepare("SELECT * FROM followups WHERE id = ?").get(current.id);
+  db.prepare("INSERT INTO followup_revisions (id, followup_id, before_json, changed_by, reason, changed_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(randomUUID(), current.id, JSON.stringify(before), actor.id, reason, changedAt);
+  audit(db, { actorId: actor.id, action: "FOLLOWUP_UPDATED", entityType: "FOLLOWUP", entityId: current.id,
+    summary: { customerId: current.customer_id, ...changes } });
+}
+
+export function updateFollowup(db, actor, followupId, input, { customerId, basic = false } = {}) {
+  return db.transaction(() => {
+    const current = getFollowupForCustomer(db, actor, followupId, customerId);
+    requireCustomerWrite(db, actor, current.customer_id);
+    assert(actor.id === current.recorded_by, 403, "FOLLOWUP_EDIT_FORBIDDEN", "只有录入人可以编辑自己的沟通记录");
+    validateFollowupEdit(input, ["method", "content", "changeReason"]);
+    const method = input.method === undefined ? current.method : input.method;
+    const text = input.content === undefined ? current.content : input.content;
+    assert(method === current.method || (basic ? CORE_FOLLOWUP_METHODS : FOLLOWUP_METHODS).includes(method), 400, "FOLLOWUP_METHOD_INVALID", basic ? "请选择现场拜访或线上沟通" : "跟进方式无效");
+    assert(typeof text === "string" && text.trim(), 400, "FOLLOWUP_CONTENT_REQUIRED", "请填写沟通要点");
+    const content = input.content === undefined || text === current.content ? current.content : text.trim();
+    if (method !== current.method || content !== current.content) {
+      const timestamp = nowIso();
+      const reason = typeof input.changeReason === "string" ? input.changeReason.trim() : "";
+      const fields = [method !== current.method ? "method" : null, content !== current.content ? "content" : null].filter(Boolean);
+      recordFollowupRevision(db, actor, current, reason || "编辑沟通方式或要点", timestamp, { fields });
+      db.prepare("UPDATE followups SET method = ?, content = ?, updated_at = ? WHERE id = ?").run(method, content, timestamp, followupId);
+    }
+    const row = getFollowupForCustomer(db, actor, followupId, customerId);
+    return (basic ? followupSummary : followupView)(row);
   })();
-  return followupView(db.prepare(`${FOLLOWUP_SELECT} WHERE f.id = ?`).get(followupId));
+}
+
+export function correctFollowupDate(db, actor, customerId, followupId, input) {
+  assert(actor.role === ROLES.ADMIN, 403, "FOLLOWUP_DATE_FORBIDDEN", "只有管理员可以更正沟通日期");
+  return db.transaction(() => {
+    const current = getFollowupForCustomer(db, actor, followupId, customerId);
+    validateFollowupEdit(input, ["occurredOn", "changeReason"]);
+    const { occurredOn, changeReason } = input;
+    assert(typeof changeReason === "string" && changeReason.trim() && changeReason.trim().length <= 500, 400, "FOLLOWUP_CHANGE_REASON_REQUIRED", "请填写更正原因（最多 500 字）");
+    assert(typeof occurredOn === "string" && validCalendarDay(occurredOn), 400, "FOLLOWUP_TIME_INVALID", "请选择有效的沟通日期");
+    assert(occurredOn !== current.occurred_on, 400, "FOLLOWUP_DATE_UNCHANGED", "更正日期不能与原日期相同");
+    // A legacy timestamp keeps its time of day when the China calendar date is corrected.
+    const offset = Date.parse(occurredOn) - Date.parse(current.occurred_on);
+    const occurredAt = current.occurred_precision === "DAY" ? occurredOn : new Date(Date.parse(current.occurred_at) + offset).toISOString();
+    const timestamp = nowIso();
+    recordFollowupRevision(db, actor, current, changeReason.trim(), timestamp,
+      { fields: ["occurredOn"], reason: changeReason.trim(), oldDate: current.occurred_on, newDate: occurredOn });
+    db.prepare("UPDATE followups SET occurred_at = ?, updated_at = ? WHERE id = ?").run(occurredAt, timestamp, followupId);
+    return followupSummary(getFollowupForCustomer(db, actor, followupId, customerId));
+  })();
+}
+
+export function listFollowupRevisions(db, actor, customerId, followupId) {
+  const current = getFollowupForCustomer(db, actor, followupId, customerId);
+  const entries = db.prepare(`
+    SELECT r.id, r.before_json, r.changed_at, r.reason, u.id AS operator_id, u.display_name
+    FROM followup_revisions r JOIN users u ON u.id = r.changed_by
+    WHERE r.followup_id = ? ORDER BY r.rowid DESC
+  `).all(followupId);
+  const chinaDay = row => row.occurred_precision === "DAY" || /^\d{4}-\d{2}-\d{2}$/.test(row.occurred_at)
+    ? row.occurred_at : new Date(Date.parse(row.occurred_at) + 8 * 3_600_000).toISOString().slice(0, 10);
+  let after = current;
+  return entries.map(entry => {
+    const before = JSON.parse(entry.before_json);
+    const fields = [["occurredOn", chinaDay(before), chinaDay(after)], ["method", before.method, after.method], ["content", before.content, after.content]];
+    const changes = fields.filter(([, old, next]) => old !== next).map(([field, old, next]) => ({ field, before: old, after: next }));
+    after = before;
+    return { id: entry.id, changedAt: entry.changed_at, changedBy: { id: entry.operator_id, displayName: entry.display_name }, reason: entry.reason, changes };
+  });
 }

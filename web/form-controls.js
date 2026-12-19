@@ -9,7 +9,223 @@ function dayAt(year, month, day = 1) {
   return date;
 }
 function fieldLabel(input) {
-  return input.labels[0]?.textContent.trim() || input.closest(".field")?.querySelector("label")?.textContent.trim() || "";
+  return input.getAttribute("aria-label") || input.labels?.[0]?.textContent.trim() || input.closest(".field")?.querySelector("label")?.textContent.trim() || "";
+}
+
+if (typeof HTMLElement.prototype.showPopover === "function") {
+  const selector = "select[data-select-search]:not([multiple])";
+  const panel = document.createElement("div");
+  panel.className = "select-search-panel";
+  panel.setAttribute("popover", "auto");
+  panel.innerHTML = `<input type="search" class="select-search-input" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="select-search-options" autocomplete="off" />
+    <div class="select-search-options" id="select-search-options" role="listbox"></div><p class="select-search-empty" role="status"></p>`;
+  const search = panel.querySelector("input");
+  const list = panel.querySelector("[role=listbox]");
+  const empty = panel.querySelector("[role=status]");
+  const triggers = new WeakMap();
+  const normalize = value => value.normalize("NFKC").toLowerCase().trim();
+  let active;
+  let results = [];
+  let cursor = -1;
+
+  function position() {
+    if (!active || !panel.matches(":popover-open")) return;
+    const rect = active.trigger.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+    const width = viewport?.width ?? document.documentElement.clientWidth;
+    const bottom = top + (viewport?.height ?? window.innerHeight);
+    if (!rect.height || rect.bottom < top || rect.top > bottom) {
+      panel.hidePopover();
+      return;
+    }
+    const panelWidth = Math.min(Math.max(rect.width, 240), width - 16);
+    const below = bottom - rect.bottom - 14;
+    const above = rect.top - top - 14;
+    panel.style.width = `${panelWidth}px`;
+    panel.style.left = `${Math.max(left + 8, Math.min(rect.left, left + width - panelWidth - 8))}px`;
+    panel.style.maxHeight = `${Math.max(0, bottom - top - 16)}px`;
+    const showAbove = panel.offsetHeight > below && above > below;
+    panel.style.maxHeight = `${Math.max(0, showAbove ? above : below)}px`;
+    panel.style.top = `${showAbove ? rect.top - panel.offsetHeight - 6 : rect.bottom + 6}px`;
+  }
+
+  function highlight(index) {
+    list.children[cursor]?.classList.remove("is-active");
+    cursor = index;
+    const item = list.children[cursor];
+    if (!item) {
+      search.removeAttribute("aria-activedescendant");
+      return;
+    }
+    item.classList.add("is-active");
+    search.setAttribute("aria-activedescendant", item.id);
+    if (item.offsetTop < list.scrollTop) list.scrollTop = item.offsetTop;
+    else if (item.offsetTop + item.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = item.offsetTop + item.offsetHeight - list.clientHeight;
+    }
+  }
+
+  function render() {
+    const { select } = active;
+    const words = normalize(search.value).split(/\s+/).filter(Boolean);
+    results = Array.from(select.options).filter(option => {
+      if (option.matches(":disabled, [hidden], optgroup[hidden] option")) return false;
+      const text = normalize(`${option.label} ${option.dataset.searchAlias || ""}`);
+      return words.every(word => text.includes(word));
+    });
+    const items = results.map((option, index) => {
+      const item = document.createElement("div");
+      item.id = `select-search-option-${index}`;
+      item.dataset.index = index;
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(option.selected));
+      item.textContent = option.label;
+      return item;
+    });
+    list.replaceChildren(...items);
+    list.scrollTop = 0;
+    empty.textContent = results.length ? "" : words.length ? "没有找到匹配项" : "暂无可选项";
+    cursor = -1;
+    position();
+    const selected = results.indexOf(select.selectedOptions[0]);
+    highlight(results.length ? (words.length ? 0 : Math.max(0, selected)) : -1);
+  }
+
+  function sync(select) {
+    const trigger = triggers.get(select);
+    if (!trigger) return;
+    const label = fieldLabel(select) || "选择选项";
+    const current = select.selectedOptions[0]?.label;
+    trigger.setAttribute("aria-label", current ? `${label}：${current}` : label);
+    trigger.disabled = select.matches(":disabled");
+    if (active?.select !== select || !panel.matches(":popover-open")) return;
+    if (trigger.disabled || !trigger.getClientRects().length) panel.hidePopover();
+    else render();
+  }
+
+  function close(restoreFocus) {
+    const trigger = active?.trigger;
+    if (panel.matches(":popover-open")) panel.hidePopover();
+    if (restoreFocus) trigger?.focus({ preventScroll: true });
+  }
+
+  function choose(option) {
+    if (!active || !option || option.closest("select") !== active.select || option.matches(":disabled, [hidden], optgroup[hidden] option")) return;
+    const { select } = active;
+    close(true);
+    if (select.matches(":disabled") || option.selected) return;
+    select.selectedIndex = option.index;
+    select.dispatchEvent(new Event("input", { bubbles: true }));
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function show(select, trigger) {
+    if (active?.select === select && panel.matches(":popover-open")) return close(true);
+    close(false);
+    panel.remove();
+    trigger.after(panel);
+    active = { select, trigger };
+    search.value = "";
+    search.placeholder = select.dataset.selectSearch || "搜索选项";
+    search.setAttribute("aria-label", search.placeholder);
+    search.setAttribute("aria-expanded", "true");
+    list.setAttribute("aria-label", fieldLabel(select) || "可选项");
+    trigger.setAttribute("aria-expanded", "true");
+    panel.showPopover({ source: trigger });
+    render();
+    search.focus({ preventScroll: true });
+  }
+
+  panel.addEventListener("beforetoggle", event => {
+    if (event.newState !== "closed") return;
+    active?.trigger.setAttribute("aria-expanded", "false");
+    search.setAttribute("aria-expanded", "false");
+    search.removeAttribute("aria-activedescendant");
+    active = null;
+  });
+  search.addEventListener("input", event => {
+    event.stopPropagation();
+    if (active) render();
+  });
+  search.addEventListener("change", event => event.stopPropagation());
+  search.addEventListener("keydown", event => {
+    if (!active || event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Tab") { close(true); return; }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      choose(results[cursor]);
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (results.length) highlight(Math.max(0, Math.min(results.length - 1, cursor + (event.key === "ArrowDown" ? 1 : -1))));
+    }
+  });
+  list.addEventListener("click", event => {
+    const item = event.target.closest("[data-index]");
+    if (item) choose(results[Number(item.dataset.index)]);
+  });
+  document.addEventListener("keydown", event => {
+    if (!active || !panel.matches(":popover-open") || event.key !== "Escape") return;
+    event.stopPropagation();
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    close(true);
+  }, true);
+  document.addEventListener("scroll", event => { if (!panel.contains(event.target)) position(); }, true);
+  window.addEventListener("resize", position);
+  window.visualViewport?.addEventListener("resize", position);
+  window.visualViewport?.addEventListener("scroll", position);
+
+  function enhance(select) {
+    if (triggers.has(select)) return;
+    const wrapper = document.createElement("div");
+    wrapper.className = "select-search-control";
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "select-search-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    triggers.set(select, trigger);
+    select.before(wrapper);
+    wrapper.append(select, trigger);
+    select.tabIndex = -1;
+    select.setAttribute("aria-hidden", "true");
+    trigger.addEventListener("click", () => show(select, trigger));
+    trigger.addEventListener("keydown", event => {
+      if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+      event.preventDefault();
+      show(select, trigger);
+    });
+    select.addEventListener("focus", () => trigger.focus());
+    select.addEventListener("change", () => sync(select));
+    sync(select);
+  }
+
+  const observe = new MutationObserver(records => {
+    const changed = new Set();
+    for (const { target, addedNodes } of records) {
+      if (panel.contains(target)) continue;
+      const select = target.closest?.(selector);
+      if (select) changed.add(select);
+      for (const node of addedNodes) {
+        if (!(node instanceof Element) || !node.isConnected || node === panel) continue;
+        if (node.matches(selector)) enhance(node);
+        else node.querySelectorAll(selector).forEach(enhance);
+      }
+    }
+    for (const select of changed) if (select.isConnected) sync(select);
+    if (active && !active.trigger.isConnected) {
+      active.trigger.setAttribute("aria-expanded", "false");
+      close(false);
+      active = null;
+    }
+  });
+  for (const root of document.querySelectorAll("#root, #dialog-root")) {
+    root.querySelectorAll(selector).forEach(enhance);
+    observe.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "hidden", "selected", "label"] });
+  }
 }
 
 if (typeof HTMLElement.prototype.showPopover === "function" && CSS.supports("selector(input::-webkit-calendar-picker-indicator)")) {

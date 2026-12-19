@@ -25,7 +25,7 @@ export function publicUser(row) {
   };
 }
 
-export function createUser(db, input, actorId = null) {
+export function createUser(db, input, actorId = null, { mustChangePassword = false } = {}) {
   assert(input?.username?.trim(), 400, "USERNAME_REQUIRED", "用户名不能为空");
   assert(input?.displayName?.trim(), 400, "DISPLAY_NAME_REQUIRED", "姓名不能为空");
   assert(["PRESALES", "MANAGER", "VP", "ADMIN"].includes(input.role), 400, "ROLE_INVALID", "用户角色无效");
@@ -43,8 +43,8 @@ export function createUser(db, input, actorId = null) {
   try {
     db.transaction(() => {
       db.prepare(`
-        INSERT INTO users (id, username, display_name, password_hash, role, manager_id, position_code, phone, email, regions_json, home_city, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (id, username, display_name, password_hash, role, manager_id, position_code, phone, email, regions_json, home_city, created_at, must_change_password)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         input.username.trim(),
@@ -57,7 +57,8 @@ export function createUser(db, input, actorId = null) {
         input.email || null,
         JSON.stringify(input.regions || []),
         input.homeCity || null,
-        createdAt
+        createdAt,
+        mustChangePassword ? 1 : 0
       );
       if (input.role === "PRESALES") {
         db.prepare(`

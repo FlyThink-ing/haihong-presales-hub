@@ -100,7 +100,7 @@ export function getTemplate(db, actor, id) {
 
 async function validateFile(file) {
   assert(file?.originalname && FORMATS.has(path.extname(file.originalname).toLowerCase()), 415, "TEMPLATE_FORMAT_INVALID", "只允许上传 DOCX、XLSX、PPTX 或 PDF 文件");
-  return validateAttachmentFormat(file);
+  return validateAttachmentFormat(file, { allowTemplateDirectories: true });
 }
 
 function requireDirectPublish(input) {

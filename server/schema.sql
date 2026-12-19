@@ -131,6 +131,8 @@ CREATE TABLE IF NOT EXISTS followup_revisions (
   changed_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS followup_revisions_followup_idx ON followup_revisions(followup_id);
+
 CREATE TABLE IF NOT EXISTS customer_collaborators (
   customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users(id),

@@ -10,7 +10,7 @@ import express from "express";
 import ExcelJS from "exceljs";
 import { Document, Packer, Paragraph } from "docx";
 import { createApp } from "../server/app.js";
-import { createUser, resetUserPassword } from "../server/auth-service.js";
+import { resetUserPassword } from "../server/auth-service.js";
 import { uploadContractTemplate, publishContractTemplate } from "../server/contract-template-service.js";
 import { createContact, createFollowup, createProject } from "../server/customer-activity-service.js";
 import { createQuote, createUploadedQuote, decideQuote } from "../server/quote-service.js";
@@ -43,6 +43,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const password = () => `${randomUUID()}Aa1!`;
 let chrome, socket, currentCase = "bootstrap", callId = 0, completed = false;
 const callbacks = new Map();
+let pageLoadCount = 0;
 const appSource = fs.readFileSync(path.join(repository, "web", "app.js"), "utf8");
 const functionNames = [...appSource.matchAll(/^(?:async )?function (\w+)\(/gm)].map(match => match[1]);
 const instrumentation = `
@@ -272,6 +273,7 @@ try {
     const message = JSON.parse(event.data);
     if (message.method === "Runtime.exceptionThrown") runtimeErrors.push({ case: currentCase, text: message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text });
     if (message.method === "Network.responseReceived" && message.params.response.status >= 500) httpErrors.push({ case: currentCase, status: message.params.response.status, path: new URL(message.params.response.url).pathname });
+    if (message.method === "Page.loadEventFired") pageLoadCount++;
     const entry = callbacks.get(message.id);
     if (!entry) return;
     clearTimeout(entry.timer); callbacks.delete(message.id);
@@ -511,15 +513,50 @@ try {
   await check("CORE/合同归属送审查看", async () => { await openForm("openUploadedContractProject", contract.id); await submit(true); await openForm("openUploadedContractSubmit", contract.id); await invoke("closeAllDialogs"); await openForm("openUploadedContractView", contract.id); }, { type: "form" });
   await check("CORE/个人资料", async () => { await openForm("openProfileDialog"); await submit(); await set("#profile-phone", "13000000000"); await set("#profile-email", "ui@example.invalid"); await submit(true); }, { type: "form" });
 
+  await check("CORE/跟进本人编辑、审批人只读、管理员日期更正和历史", async () => {
+    const selector = `[data-followup-id="${followup.id}"]`;
+    const originalDate = followup.occurredOn;
+    await login(core, f.salesA, ownerSession);
+    await invoke("openCustomerDetail", customer.id, "followups");
+    await click(`${selector}[data-followup-edit]`);
+    assert.equal(await evaluate("Boolean(document.querySelector('#followup-correct-date, #followup-change-reason'))"), false);
+    await set("#followup-edit-content", "虚构修订后的沟通要点");
+    await submit(true);
+    await login(core, f.manager, managerSession);
+    await invoke("openCustomerDetail", customer.id, "followups");
+    assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(`${selector}[data-followup-edit], ${selector}[data-followup-date-correct]`)}))`), false);
+    await login(core, f.admin, adminSession);
+    await invoke("openCustomerDetail", customer.id, "followups");
+    await click(`${selector}[data-followup-date-correct]`);
+    const correctedDate = originalDate === "2026-12-01" ? "2026-12-02" : "2026-12-01";
+    await set("#followup-correct-date", correctedDate);
+    await submit(/请填写更正原因/);
+    await set("#followup-change-reason", "虚构日期依据");
+    await submit(true);
+    await click(`${selector}[data-followup-history]`);
+    await wait("document.querySelector('.dialog-body')?.textContent.includes('虚构日期依据')", "查看日期更正历史");
+    const history = await textOf(".dialog-body");
+    for (const expected of [originalDate, correctedDate, "虚构修订后的沟通要点"]) assert.ok(history.includes(expected));
+    await invoke("closeDialog");
+    await click(`${selector}[data-followup-date-correct]`);
+    await set("#followup-correct-date", originalDate);
+    await set("#followup-change-reason", "测试后恢复");
+    await submit(true);
+    await invoke("closeAllDialogs");
+  }, { type: "workflow" });
+
   // More cases are kept in this file so that the coverage remains repeatable after field changes.
   await login(full, f.salesA, ownerSession);
   await check("FULL/新增跟进日期与下一步", async () => { await openForm("openFollowupDialog", customer.id); await set("#followup-time", ""); await submit(); }, { type: "form" });
-  await check("FULL/纠正跟进空时间", async () => { await openForm("openFollowupDialog", customer.id, followup.id); await set("#followup-time", ""); await submit(); }, { type: "form" });
   await check("FULL/提醒必填与保存", async () => { await openForm("openReminderDialog", customer.id); await submit(); }, { type: "form" });
   await check("FULL/旧报价编辑", async () => { await openForm("openQuoteEditor", legacyDraft.id); await submit(true); }, { type: "form" });
   await check("FULL/跟进填写保存和纠正", async () => {
     await openForm("openFollowupDialog", customer.id); await set('#followup-content', '虚构完整沟通'); await set('#followup-next', '虚构下一步'); await submit(true);
-    await openForm("openFollowupDialog", customer.id, followup.id); await set('#followup-change-reason', '虚构纠正原因'); await submit(true);
+    await invoke("openCustomerDetail", customer.id, "followups");
+    await openForm("openFollowupChangeDialog", customer.id, followup.id);
+    await set('#followup-edit-content', '虚构完整沟通修正');
+    await submit(true);
+    await invoke("closeAllDialogs");
   }, { type: "workflow" });
   await check("FULL/提醒填写保存与延期", async () => {
     await openForm("openReminderDialog", customer.id); await set('#reminder-title', '虚构新增提醒'); await set('#reminder-time', '2030-01-01T10:00'); await submit(true);
@@ -804,6 +841,35 @@ try {
     } finally {
       await click('[data-action="reset-quote-filters"]');
     }
+  }, { type: "workflow" });
+  await check("CORE/上传报价下拉可按客户简称搜索并联动项目", async () => {
+    const demo = addCustomerAndProject(f.db, f.salesA, "下拉搜索");
+    const alias = "报价搜索别名";
+    f.db.prepare("UPDATE customers SET short_name = ? WHERE id = ?").run(alias, demo.customer.id);
+    const customerTrigger = '.select-search-control:has(> #uploaded-quote-customer) > button';
+    const projectTrigger = '.select-search-control:has(> #uploaded-quote-project) > button';
+    const search = '.select-search-panel:popover-open input';
+    const result = '.select-search-panel:popover-open [role="option"]';
+    await openForm("openUploadedQuoteEditor");
+    await click(customerTrigger);
+    assert.equal(await evaluate(`document.activeElement.matches(${JSON.stringify(search)})`), true);
+    await set(search, "无匹配客户关键字");
+    assert.equal(await textOf(".select-search-panel:popover-open [role=status]"), "没有找到匹配项");
+    assert.equal(await evaluate("document.querySelector('#uploaded-quote-customer').value"), "");
+    await set(search, alias);
+    assert.equal(await textOf(result), demo.customer.fullName);
+    await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    assert.equal(await evaluate("document.querySelector('#uploaded-quote-customer').value"), demo.customer.id);
+    await click(projectTrigger);
+    assert.match(await textOf(".select-search-panel:popover-open [role=listbox]"), /虚构项目下拉搜索/);
+    await set(search, project.name);
+    assert.equal(await textOf(".select-search-panel:popover-open [role=status]"), "没有找到匹配项");
+    await evaluate(`document.querySelector(${JSON.stringify(search)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }))`);
+    assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(search)}))`), true);
+    await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    assert.equal(await evaluate("Boolean(document.querySelector('#uploaded-quote-project') && !document.querySelector('.select-search-panel:popover-open'))"), true);
   }, { type: "workflow" });
   await check("CORE/上传报价完整保存", async () => {
     await openForm('openUploadedQuoteEditor', null, customer.id); await set('#uploaded-quote-project', project.id); await set('#uploaded-quote-amount', '100000');
@@ -1160,8 +1226,20 @@ try {
   }
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   const loginSecret=password(), freshSecret=password();
-  const loginActor=createUser(f.db,{username:'ui-login-'+randomUUID(),displayName:'虚构登录用户',password:loginSecret,role:'PRESALES',managerId:f.generalManager.id},f.admin.id);
-  resetUserPassword(f.db,f.admin,loginActor.id,loginSecret);
+  const loginUsername = 'ui-login-' + randomUUID();
+  await check('管理员创建账号，首次登录须改密', async () => {
+    await login(core, f.admin, adminSession);
+    await invoke('go', 'settings');
+    await click('[data-settings-view="accounts"]');
+    await click('[data-action="new-user"]');
+    await wait("Boolean(document.querySelector('#user-username'))", '创建用户表单');
+    await set('#user-username', loginUsername);
+    await set('#user-name', '虚构登录用户');
+    await set('#user-manager', f.generalManager.id);
+    await set('#user-password', loginSecret);
+    await submit(true);
+    assert.equal(f.db.prepare('SELECT must_change_password FROM users WHERE username = ?').get(loginUsername).must_change_password, 1);
+  }, { type: 'workflow' });
   await cdp('Network.clearBrowserCookies'); await cdp('Page.navigate',{url:core}); await wait("Boolean(document.querySelector('#login-form'))",'登录页面');
   await check("登录品牌：桌面、手机与窄屏", async function verifyBrandedLogin(){
     const screenshots = path.join(repository, "outputs", "ui-check", "screenshots");
@@ -1184,9 +1262,16 @@ try {
     }
 }, { type: "responsive", page: "login" });
   await check('登录错误提示及强制改密',async()=>{
-    await set('#username',loginActor.username); await set('#password',password()); await evaluate("document.querySelector('#login-form').requestSubmit()");
+    await set('#username',loginUsername); await set('#password',password()); await evaluate("document.querySelector('#login-form').requestSubmit()");
     await wait("document.querySelector('#login-error')?.textContent.includes('用户名或密码错误')",'登录错误提示');
     await set('#password',loginSecret); await evaluate("document.querySelector('#login-form').requestSubmit()"); await wait("Boolean(document.querySelector('#change-password-form'))",'强制改密页面');
+    assert.match(await textOf('main h1'), /临时密码/);
+    const loadBeforeReload = pageLoadCount;
+    await cdp('Page.reload');
+    const deadline = Date.now() + 15000;
+    while (pageLoadCount === loadBeforeReload && Date.now() < deadline) await pause(50);
+    assert.ok(pageLoadCount > loadBeforeReload, '刷新未完成');
+    await wait("Boolean(document.querySelector('#change-password-form'))", '刷新仍要求改密');
     await set('#current-password',loginSecret); await set('#new-password',freshSecret); await set('#confirm-password',password()); await evaluate("document.querySelector('#change-password-form').requestSubmit()");
     await wait("document.querySelector('#password-change-error')?.textContent.includes('不一致')",'密码不一致提示');
     await set('#confirm-password',freshSecret); await evaluate("document.querySelector('#change-password-form').requestSubmit()"); await wait("Boolean(document.querySelector('#nav'))",'改密后进入业务页面');

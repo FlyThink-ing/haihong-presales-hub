@@ -146,8 +146,8 @@ test("历史跟进按来源匹配、人工确认并跨批幂等；日精度纠�
     assert.equal(day.source.operatedBy, f.salesA.id);
     assert.ok(followups.find(row => row.method === "OTHER").content.length > 5000);
     const original = JSON.stringify(day.source);
-    assert.throws(() => updateFollowup(f.db, f.salesA, day.id, { occurredAt: "2026-02-29", changeReason: "虚构无效日期" }), error => error.code === "FOLLOWUP_TIME_INVALID");
-    assert.throws(() => updateFollowup(f.db, f.salesA, day.id, { occurredAt: "2024-02-29T09:00:00Z", changeReason: "不得补时刻" }), error => error.code === "FOLLOWUP_TIME_INVALID");
+    assert.throws(() => updateFollowup(f.db, f.salesA, day.id, { occurredAt: "2026-02-29", changeReason: "虚构无效日期" }), error => error.code === "FOLLOWUP_FIELDS_LOCKED");
+    assert.throws(() => updateFollowup(f.db, f.salesA, day.id, { occurredAt: "2024-02-29T09:00:00Z", changeReason: "不得补时刻" }), error => error.code === "FOLLOWUP_FIELDS_LOCKED");
     const changed = updateFollowup(f.db, f.salesA, day.id, { content: "虚构纠正", changeReason: "虚构核对原因" });
     assert.equal(changed.occurredAt, day.occurredAt);
     assert.equal(JSON.stringify(changed.source), original);

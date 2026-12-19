@@ -152,7 +152,11 @@ test("客户工作区正式 HTTP 接口覆盖四角色、空态、跟进纠错�
   });
   assert.equal(followup.status, 201);
   const followupUrl = `/api/followups/${followup.body.followup.id}`;
-  const missingReason = await request(salesA, followupUrl, "PATCH", { content: "虚构纠正内容" });
+  const lockedDate = await request(salesA, followupUrl, "PATCH", { occurredAt: "2026-08-28" });
+  assert.equal(lockedDate.status, 400);
+  assert.equal(lockedDate.body.error.code, "FOLLOWUP_FIELDS_LOCKED");
+  const dateUrl = `/api/customers/${customer.id}/followups/${followup.body.followup.id}/date`;
+  const missingReason = await request(admin, dateUrl, "PATCH", { occurredOn: "2026-08-28" });
   assert.equal(missingReason.status, 400);
   assert.equal(missingReason.body.error.code, "FOLLOWUP_CHANGE_REASON_REQUIRED");
   const corrected = await request(salesA, followupUrl, "PATCH", { content: "虚构纠正后的长文本。".repeat(100), changeReason: "虚构记录校正" });

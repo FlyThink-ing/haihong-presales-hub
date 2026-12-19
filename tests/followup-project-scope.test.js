@@ -11,7 +11,7 @@ import { addCustomerAndProject, setupBase, startTestApi } from "./test-utils.js"
 
 test("首发新增跟进直接保存沟通信息，历史归属仍可见", async () => {
   const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
-  const names = ["escapeHtml", "followupScopeLabel", "renderCoreFollowups", "openCoreFollowupDialog"];
+  const names = ["escapeHtml", "followupScopeLabel", "followupActions", "renderCoreFollowups", "openCoreFollowupDialog"];
   const functions = names.map(name => {
     const match = source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
     assert.ok(match, name);
@@ -25,6 +25,7 @@ test("首发新增跟进直接保存沟通信息，历史归属仍可见", async
     "#followup-content": { value: " 虚构沟通要点 " }
   };
   const context = vm.createContext({
+    state: { user: { id: "owner", role: "PRESALES" } },
     currentFollowupDate: () => "2026-11-17",
     followupMethodLabels: { ONLINE: "线上沟通" },
     formatFollowupTime: item => item.occurredOn,
@@ -41,12 +42,14 @@ test("首发新增跟进直接保存沟通信息，历史归属仍可见", async
   assert.equal(requests[0].route, "/api/customers/customer/followups");
   assert.deepEqual(requests[0].payload, { occurredAt: "2026-11-17", method: "ONLINE", content: "虚构沟通要点" });
 
-  const common = { occurredOn: "2026-11-17", method: "ONLINE", content: "虚构记录", recordedBy: { displayName: "虚构售前" } };
+  const common = { occurredOn: "2026-11-17", method: "ONLINE", content: "虚构记录", recordedBy: { id: "owner", displayName: "虚构售前" } };
   const html = context.renderCoreFollowups("customer", [
     { ...common, project: null, followupScope: null },
     { ...common, project: { name: "虚构历史项目" }, followupScope: "PROJECT" },
     { ...common, project: null, followupScope: "CUSTOMER" }
   ], true);
+  assert.match(html, /data-followup-edit/);
+  assert.doesNotMatch(html, /data-followup-date-correct/);
   assert.match(html, /跟进对象：虚构历史项目/);
   assert.match(html, /跟进对象：客户整体沟通/);
   assert.doesNotMatch(html, /跟进对象：—|未关联项目/);
@@ -57,7 +60,7 @@ test("完整版新增跟进无需查询项目或提交跟进对象", async () =>
   const fn = source.match(/async function openFollowupDialog\([\s\S]*?\n\}/)?.[0];
   assert.ok(fn);
   const values = {
-    "#followup-method": { value: "ONLINE" }, "#followup-time": { value: "2026-11-17" },
+    "#followup-method": { value: "ONLINE" }, "#followup-time": { value: "2026-11-17", validity: { valid: true } },
     "#followup-contact": { value: "" }, "#followup-participants": { value: "" },
     "#followup-content": { value: "虚构沟通要点" }, "#followup-feedback": { value: "" },
     "#followup-next": { value: "继续沟通" }, "#followup-reminder-enabled": { checked: false },
@@ -142,22 +145,19 @@ test("首发跟进可直接登记，并保留已有项目归属及权限校验",
   }
 });
 
-test("纠正跟进时项目归属与历史快照一致", () => {
+test("编辑沟通要点不能改变既有项目归属", () => {
   const f = setupBase();
   try {
     const { customer, project } = addCustomerAndProject(f.db, f.salesA, "跟进纠正");
     const original = createFollowup(f.db, f.salesA, customer.id, {
-      method: "ONLINE", occurredAt: "2026-11-17", content: "虚构内容", nextAction: "继续沟通", followupScope: "CUSTOMER"
+      method: "ONLINE", occurredAt: "2026-11-17", content: "虚构内容", nextAction: "继续沟通", followupScope: "PROJECT", projectId: project.id
     }).followup;
-    const linked = updateFollowup(f.db, f.salesA, original.id, { projectId: project.id, changeReason: "补充项目" });
-    assert.equal(linked.followupScope, "PROJECT");
-    assert.equal(linked.project.id, project.id);
-    const unlinked = updateFollowup(f.db, f.salesA, original.id, { projectId: null, changeReason: "纠正归属" });
-    assert.equal(unlinked.followupScope, null);
-    assert.equal(unlinked.project, null);
-    const revisions = f.db.prepare("SELECT before_json FROM followup_revisions WHERE followup_id = ? ORDER BY rowid").all(original.id);
-    assert.equal(JSON.parse(revisions[0].before_json).followup_scope, "CUSTOMER");
-    assert.equal(JSON.parse(revisions[1].before_json).project_id, project.id);
+    assert.throws(() => updateFollowup(f.db, f.salesA, original.id, { projectId: null }), { code: "FOLLOWUP_FIELDS_LOCKED" });
+    const updated = updateFollowup(f.db, f.salesA, original.id, { content: "修正沟通内容" });
+    assert.equal(updated.followupScope, "PROJECT");
+    assert.equal(updated.project.id, project.id);
+    const revision = f.db.prepare("SELECT before_json FROM followup_revisions WHERE followup_id = ?").get(original.id);
+    assert.equal(JSON.parse(revision.before_json).project_id, project.id);
   } finally {
     f.db.close();
   }

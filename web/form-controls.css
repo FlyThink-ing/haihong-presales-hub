@@ -90,6 +90,72 @@ select:not([multiple]):disabled { cursor: not-allowed; }
   }
 }
 
+.select-search-control { position: relative; display: grid; min-width: 0; }
+.select-search-control > select { pointer-events: none; }
+.select-search-trigger {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.select-search-trigger:disabled { cursor: not-allowed; }
+.select-search-control:has(.select-search-trigger:enabled:hover, .select-search-trigger[aria-expanded="true"]) > select { border-color: #829dc5; }
+.select-search-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid var(--picker-border);
+  border-radius: 12px;
+  color: var(--picker-ink);
+  background: #fff;
+  box-shadow: 0 12px 28px #203a5729;
+}
+.select-search-panel:popover-open { display: flex; flex-direction: column; gap: 5px; }
+.select-search-panel .select-search-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  flex: none;
+  padding: 6px 9px;
+  border: 1px solid var(--picker-border);
+  border-radius: 7px;
+  color: inherit;
+  background: white;
+  font: inherit;
+}
+.select-search-options {
+  position: relative;
+  min-height: 0;
+  max-height: min(280px, 42dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.select-search-options [role="option"] {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.select-search-options [aria-selected="true"] { color: #1b4ab6; background: var(--picker-soft); font-weight: 600; }
+.select-search-options [role="option"]:is(:hover, .is-active) { background: #e4edff; }
+.select-search-empty { margin: 0; padding: 7px 10px; color: #526783; }
+.select-search-empty:empty { display: none; }
+@media (pointer: coarse) {
+  .select-search-panel .select-search-input { font-size: 16px; }
+  .select-search-options [role="option"] { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .select-search-options [role="option"]:is([aria-selected="true"], .is-active) { outline: 1px solid Highlight; outline-offset: -1px; }
+}
+
 .date-control { position: relative; display: grid; min-width: 0; }
 .field .date-control.date-control > input:is([type="date"], [type="datetime-local"]) {
   padding-inline-end: 38px;

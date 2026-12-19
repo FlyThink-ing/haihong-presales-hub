@@ -66,6 +66,50 @@ test("通用附件接受三类非宏 Office，返回固定 MIME 且不宣称查�
   }
 });
 
+const templateOptions = { allowTemplateDirectories: true };
+
+for (const kind of Object.keys(definitions)) {
+  test(`${kind} 模板兼容普通和压缩的旧式目录，通用附件保持严格校验`, async () => {
+    const root = definitions[kind][0].split("/")[0];
+    for (const marker of [`${root}/charts/`, `${root}\\charts/`, `${root}\\charts\\nested/`]) {
+      for (const compressed of [false, true]) {
+        const buffer = await office(kind, zip => {
+          zip.file(marker, compressed ? Readable.from([]) : "", { createFolders: false });
+          zip.file(marker.replaceAll("\\", "/") + "chart1.xml", "<chart/>", { createFolders: false });
+        });
+        const record = centralRecords(buffer).find(item => item.name === marker);
+        assert.equal(buffer.readUInt16LE(record.offset + 10), compressed ? 8 : 0);
+        if (compressed || marker.includes("\\")) await rejects(buffer, `.${kind}`, "ATTACHMENT_ZIP_INVALID");
+        const original = Buffer.from(buffer);
+        assert.equal((await validateAttachmentFormat(upload(buffer, `.${kind}`), templateOptions)).extension, `.${kind}`);
+        assert.deepEqual(buffer, original);
+      }
+    }
+  });
+}
+
+test("模板仍拒绝孤立、重复、越界、含数据的目录和非标准文件路径", async () => {
+  for (const name of ["word\\missing/", "word\\../", "word\\/media/", "\\word/", "word\\additional.xml", "word\\embeddings/", "word\\media/"]) {
+    const buffer = await office("docx", zip => {
+      zip.file("word/media/image.png", "sample");
+      zip.file(name, "", { createFolders: false });
+    });
+    await assert.rejects(validateAttachmentFormat(upload(buffer, ".docx"), templateOptions),
+      { code: name.includes("embeddings") ? "ATTACHMENT_ACTIVE_CONTENT" : "ATTACHMENT_ZIP_INVALID" });
+  }
+  const bad = await office("docx", zip => zip.file("word/media/", "x"));
+  const record = centralRecords(bad).find(item => item.name === "word/media/");
+  const verify = () => validateAttachmentFormat(upload(bad, ".docx"), templateOptions);
+  await assert.rejects(verify, { code: "ATTACHMENT_ZIP_INVALID" });
+  setExpanded(bad, record.name, 0);
+  bad.writeUInt32LE(0, record.local + 14);
+  bad.writeUInt32LE(0, record.offset + 16);
+  await assert.rejects(verify, /压缩目录/);
+  const payload = record.local + 30 + bad.readUInt16LE(record.local + 26) + bad.readUInt16LE(record.local + 28);
+  bad.set([3, 0, 1], payload); // empty DEFLATE stream followed by trailing data
+  await assert.rejects(verify, /压缩目录/);
+});
+
 test("PDF、PNG、JPEG 使用对应内容签名，不接受伪类型", async () => {
   const pdf = Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
