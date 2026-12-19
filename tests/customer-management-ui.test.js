@@ -121,7 +121,7 @@ test("新增客户使用实际表单字段校验，售前自动归属且管理�
   await context.openCustomerDialog();
   assert.match(dialog.html, /value="虚构售前" readonly/);
   assert.match(dialog.html, /id="customer-new-relationship"/);
-  assert.doesNotMatch(dialog.html, /id="customer-new-status"|<select id="customer-new-owner">/);
+  assert.doesNotMatch(dialog.html, /id="customer-new-status"|<select\b[^>]*\sid="customer-new-owner"/);
   assert.ok(!requests.includes("/api/assignable-users"));
   values["customer-new-need"] = " \n ";
   await assert.rejects(() => dialog.options.onSubmit(), /请填写客户需求/);
@@ -141,7 +141,7 @@ test("新增客户使用实际表单字段校验，售前自动归属且管理�
     context.state.user = { id: `user-${role}`, role, displayName: "虚构管理人员" };
     values["customer-new-owner"] = "";
     await context.openCustomerDialog();
-    assert.match(dialog.html, /<select id="customer-new-owner">/);
+    assert.match(dialog.html, /<select\b(?=[^>]*\sid="customer-new-owner")(?=[^>]*\sdata-select-search=)[^>]*>/);
     assert.match(dialog.html, /请选择售前负责人/);
     await assert.rejects(() => dialog.options.onSubmit(), /当前负责人/);
     values["customer-new-owner"] = "sale-b";
